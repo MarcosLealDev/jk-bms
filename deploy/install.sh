@@ -39,8 +39,19 @@ echo "==> Unit tests"
 .venv/bin/pip install -q pytest httpx >/dev/null 2>&1 || true
 .venv/bin/python -m pytest -q tests || { echo "tests failed"; exit 1; }
 
+BACKEND=$(.venv/bin/python -c 'from jkbms.config import load_config; print(load_config()["history"]["backend"])')
+LOG_NS=""
+if [ "$BACKEND" = "postgres" ]; then
+  # The service log is stored in PostgreSQL: keep this service's journal in RAM only (no SD-card writes).
+  echo "==> journal for jk-bms kept in RAM (log is stored in PostgreSQL)"
+  sudo install -m 0644 deploy/journald@jk-bms.conf /etc/systemd/journald@jk-bms.conf
+  LOG_NS="LogNamespace=jk-bms"
+else
+  sudo rm -f /etc/systemd/journald@jk-bms.conf
+fi
+
 echo "==> systemd service (user $APP_USER, folder $APP_DIR)"
-sed -e "s|@USER@|$APP_USER|g" -e "s|@APP_DIR@|$APP_DIR|g" deploy/jk-bms.service \
+sed -e "s|@USER@|$APP_USER|g" -e "s|@APP_DIR@|$APP_DIR|g" -e "s|@LOG_NAMESPACE@|$LOG_NS|g" deploy/jk-bms.service \
   | sudo tee /etc/systemd/system/jk-bms.service >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable jk-bms.service >/dev/null

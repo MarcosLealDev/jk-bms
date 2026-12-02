@@ -27,7 +27,7 @@ DEFAULTS = {
         "info_interval": 60.0,
         "backoff_max": 30.0,        # seconds between retries when the port is unavailable
     },
-    "http": {"host": "0.0.0.0", "port": 8080},
+    "http": {"host": "0.0.0.0", "port": 8080, "access_log": False},   # access_log: one line per request
     "history": {
         "db": str(ROOT / "data" / "history.sqlite3"),
         "sample_interval": 10,      # seconds

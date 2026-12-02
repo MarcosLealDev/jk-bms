@@ -180,7 +180,7 @@ class Poller:
         self._prev_alarms = cur
 
     def _event(self, kind: str, tag: Optional[str], message: str) -> None:
-        log.info("event %s %s %s", kind, tag or "", message)
+        log.debug("event %s %s %s", kind, tag or "", message)   # stored in the events table
         if self.history:
             self.history.event(kind, tag, message)
 

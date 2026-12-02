@@ -758,6 +758,10 @@ pages.info = {
         <div><h2>Device</h2><div class="card"><div class="kv" id="iDev"></div></div></div>
         <div><h2>Communication</h2><div class="card"><div class="kv" id="iCom"></div></div></div>
       </div>
+      <h2>Service log</h2>
+      <div class="toolbar"><select id="lLevel" style="max-width:160px"><option value="">All (INFO+)</option><option value="WARNING">Warnings + errors</option><option value="ERROR">Errors only</option></select>
+        <button id="lReload">Refresh</button><span class="spacer"></span><span class="muted" id="lInfo"></span></div>
+      <div class="card" style="overflow-x:auto;max-height:340px;overflow-y:auto"><table><thead><tr><th>Time</th><th>Level</th><th>Source</th><th>Message</th></tr></thead><tbody id="lRows"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody></table></div>
       <h2>All registers</h2>
       <div class="toolbar"><input type="text" id="iFilter" placeholder="Filter by name, tag or address…" style="max-width:340px">
         <select id="iArea" style="max-width:160px"><option value="">All areas</option><option>settings</option><option>live</option><option>info</option></select></div>
@@ -771,6 +775,21 @@ pages.info = {
       $$("#iRegs tr").forEach((tr) => (tr.hidden = (q && !tr.dataset.s.includes(q)) || (a && tr.dataset.area !== a)));
     };
     $("#iFilter").oninput = filt; $("#iArea").onchange = filt;
+    $("#lLevel").onchange = $("#lReload").onclick = () => this.loadLogs();
+    this.loadLogs();
+  },
+  async loadLogs() {
+    try {
+      const rows = await api(`/api/logs?limit=300${$("#lLevel").value ? `&level=${$("#lLevel").value}` : ""}`);
+      const cls = { WARNING: "warning", ERROR: "critical", CRITICAL: "critical" };
+      $("#lRows").innerHTML = rows.map((r) => `<tr><td class="mono" style="white-space:nowrap">${new Date(r.ts * 1000).toLocaleString()}</td>
+        <td>${cls[r.level] ? `<span class="status ${cls[r.level]}"><i></i>${esc(r.level)}</span>` : esc(r.level)}</td>
+        <td class="mono">${esc(r.logger || "")}</td><td style="white-space:pre-wrap">${esc(r.message)}</td></tr>`).join("")
+        || '<tr><td colspan="4" class="muted">No log lines (the service log is stored only when history uses PostgreSQL)</td></tr>';
+      $("#lInfo").textContent = `${rows.length} lines · stored in the database`;
+    } catch (e) {
+      $("#lRows").innerHTML = `<tr><td colspan="4" class="muted">${esc(e.message)}</td></tr>`;
+    }
   },
   update() {
     const row = (k, html) => `<div class="k">${k}:</div><div class="v">${html}</div>`;

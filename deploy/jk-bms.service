@@ -1,4 +1,4 @@
-# Template: deploy/install.sh fills in @USER@ and @APP_DIR@.
+# Template: deploy/install.sh fills in @USER@, @APP_DIR@ and @LOG_NAMESPACE@.
 [Unit]
 Description=JK-BMS Modbus web monitor
 After=network-online.target
@@ -11,6 +11,8 @@ SupplementaryGroups=dialout
 WorkingDirectory=@APP_DIR@
 ExecStart=@APP_DIR@/.venv/bin/python -m jkbms.main
 Environment=PYTHONUNBUFFERED=1
+# install.sh: LogNamespace=jk-bms (journal kept in RAM) when history is stored in PostgreSQL
+@LOG_NAMESPACE@
 Restart=always
 RestartSec=5
 Nice=5

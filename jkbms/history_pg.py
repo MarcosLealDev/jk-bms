@@ -7,6 +7,7 @@ Layout, sized for fast reads over 2+ years without extensions:
   samples_1m   1-minute averages  (~0.5 M rows/year)
   samples_1h   1-hour averages    (~9 k rows/year)
   events       event log (alarms, writes, logins, comms), indexed by ts
+  app_log      service log (INFO and above), so nothing is logged to the Pi's SD card
 
 Charts are downsampled inside PostgreSQL: a query picks the coarsest table
 that still gives ~max_points buckets and returns at most that many rows, so
@@ -92,6 +93,9 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS events_kind_ts ON events (kind, ts);
 CREATE TABLE IF NOT EXISTS jkbms_meta (key text PRIMARY KEY, value text);
+CREATE TABLE IF NOT EXISTS app_log (
+    id bigserial PRIMARY KEY, ts timestamptz NOT NULL, level text NOT NULL, logger text, message text);
+CREATE INDEX IF NOT EXISTS app_log_ts ON app_log (ts);
 """
 EVENTS_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS events"):]
 
@@ -144,6 +148,24 @@ class PgHistory:
 
     def event(self, kind: str, tag: Optional[str], message: str) -> None:
         self._q.put(("e", time.time(), kind, tag, message))
+
+    def log_record(self, ts: float, level: str, logger: str, message: str) -> None:
+        """Queue a service-log line (called by dblog.DbLogHandler; never blocks)."""
+        self._q.put(("l", ts, level, logger, message))
+
+    def logs(self, limit: int = 200, level: Optional[str] = None) -> list[dict]:
+        levels = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
+        q = "SELECT extract(epoch FROM ts)::float8, level, logger, message FROM app_log"
+        args: list = []
+        if level and level.upper() in levels:
+            wanted = [k for k, v in levels.items() if v >= levels[level.upper()]]
+            q += " WHERE level = ANY(%s)"
+            args.append(wanted)
+        q += " ORDER BY ts DESC, id DESC LIMIT %s"
+        args.append(limit)
+        with self._read() as c:
+            rows = c.execute(q, args).fetchall()
+        return [{"ts": r[0], "level": r[1], "logger": r[2], "message": r[3]} for r in rows]
 
     def prune(self) -> None:
         with self._read() as c:
@@ -328,6 +350,7 @@ class PgHistory:
         items = list(self._pending)
         samples = [(i[1], *i[2], i[3]) for i in items if i[0] == "s"]
         events = [(i[1], i[2], i[3], i[4]) for i in items if i[0] == "e"]
+        logs = [(i[1], i[2], i[3], i[4]) for i in items if i[0] == "l"]
         with conn.transaction():
             with conn.cursor() as cur:
                 if samples:
@@ -337,6 +360,9 @@ class PgHistory:
                 if events:
                     cur.executemany("INSERT INTO events (ts, kind, tag, message) "
                                     "VALUES (to_timestamp(%s), %s, %s, %s)", events)
+                if logs:
+                    cur.executemany("INSERT INTO app_log (ts, level, logger, message) "
+                                    "VALUES (to_timestamp(%s), %s, %s, %s)", logs)
         for _ in items:
             self._pending.popleft()
         if samples and not self.ts:          # TimescaleDB refreshes its own aggregates
@@ -363,6 +389,7 @@ class PgHistory:
 
     def _maintain(self, conn: psycopg.Connection) -> None:
         cutoff = time.time() - self.retention_days * 86400
+        conn.execute("DELETE FROM app_log WHERE ts < to_timestamp(%s)", (cutoff,))
         if self.ts:                              # samples/aggregates: TimescaleDB policies
             conn.execute("DELETE FROM events WHERE ts < to_timestamp(%s)", (cutoff,))
             return

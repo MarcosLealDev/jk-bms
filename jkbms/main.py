@@ -39,6 +39,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             from .history_pg import PgHistory
             app.state.history = PgHistory(h["postgres"], h["sample_interval"], h["retention_days"],
                                            timescaledb=h.get("timescaledb", "auto"))
+            from .dblog import attach
+            app.state.log_handler = attach(app.state.history)
         else:
             app.state.history = History(h["db"], h["sample_interval"], h["raw_days"], h["minute_days"])
         app.state.poller = Poller(make_bus(cfg), cfg, app.state.history)
@@ -49,6 +51,9 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         app.state.poller.start()
         yield
         await app.state.poller.stop()
+        if getattr(app.state, "log_handler", None):
+            from .dblog import detach
+            detach(app.state.log_handler)
         app.state.history.close()
 
     app = FastAPI(title="JK-BMS", lifespan=lifespan)
@@ -71,7 +76,8 @@ def main() -> None:
     import uvicorn
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config()
-    uvicorn.run(create_app(cfg), host=cfg["http"]["host"], port=cfg["http"]["port"], log_level="info")
+    uvicorn.run(create_app(cfg), host=cfg["http"]["host"], port=cfg["http"]["port"], log_level="info",
+                access_log=bool(cfg["http"].get("access_log", False)))
 
 
 if __name__ == "__main__":

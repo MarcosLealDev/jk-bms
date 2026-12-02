@@ -152,6 +152,18 @@ By default history is stored in a local SQLite file. To keep **2 years** of hist
   It is safe to run again.
 * **Protect the config file:** `config.json` now contains a password, so run `chmod 600 config.json`.
 
+#### Logs with PostgreSQL (no SD-card writes)
+
+With the PostgreSQL backend, jk-bms writes nothing to the Pi's SD card during normal operation:
+
+* **History and events:** stored in the database.
+* **Service log:** INFO and above go to the `app_log` table, also kept for `retention_days`.
+  You can see it under **Info → Service log**, or via `GET /api/logs?level=WARNING`.
+* **Web requests:** no longer logged (set `http.access_log` to `true` to log them).
+* **Systemd journal:** the installer keeps jk-bms's journal **in RAM only**. It uses a journald namespace, `deploy/journald@jk-bms.conf`, with `Storage=volatile`.
+  It is useful if the service fails before it reaches the database. Read it with `journalctl --namespace=jk-bms -u jk-bms -f`.
+* **Still written to disk:** only `data/charge_limit.json`, a few times a day when the charge limit changes phase, plus logins and password changes.
+
 #### TimescaleDB (recommended for PostgreSQL)
 
 If the [TimescaleDB](https://github.com/timescale/timescaledb) extension is installed in the database, the app uses it automatically (`"timescaledb": "auto"`; set `"off"` to disable):
@@ -173,7 +185,8 @@ cd ~/jk-bms && git pull && ./deploy/install.sh
 
 # status and logs
 systemctl status jk-bms
-journalctl -u jk-bms -f
+journalctl -u jk-bms -f                       # SQLite backend
+journalctl --namespace=jk-bms -u jk-bms -f    # PostgreSQL backend (journal kept in RAM)
 
 # stop / start
 sudo systemctl stop jk-bms

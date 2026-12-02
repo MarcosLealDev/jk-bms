@@ -196,6 +196,16 @@ def build_router(app: FastAPI) -> APIRouter:
         return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                                  headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
+    @r.get("/logs")
+    async def logs(limit: int = Query(200, ge=1, le=2000), level: Optional[str] = None):
+        h = history()
+        if not hasattr(h, "logs"):
+            return []                          # SQLite backend: service log stays in the journal
+        try:
+            return await asyncio.to_thread(h.logs, limit, level)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, f"Log database unavailable: {e}") from None
+
     @r.get("/events")
     async def events(limit: int = 200, kind: Optional[str] = None):
         return await asyncio.to_thread(history().events, limit, kind)

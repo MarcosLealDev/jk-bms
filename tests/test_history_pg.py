@@ -142,3 +142,21 @@ def test_plain_is_converted_to_timescaledb(pgdb):
     assert left == 0
     check_queries(h2)
     assert len(h2.events(10)) == 2
+
+
+def test_service_log_goes_to_database(pgdb):
+    import logging
+    from jkbms.dblog import attach, detach
+    h = pgdb("off")
+    handler = attach(h)
+    logging.getLogger("jkbms.test").setLevel(logging.INFO)          # the app sets INFO in main()
+    try:
+        logging.getLogger("jkbms.test").info("hello from the test")
+        logging.getLogger("jkbms.test").warning("something odd")
+        logging.getLogger("jkbms.test").debug("not stored")
+    finally:
+        detach(handler)
+    wait_flushed(h)
+    msgs = [(r["level"], r["message"]) for r in h.logs(50) if r["logger"] == "jkbms.test"]
+    assert msgs == [("WARNING", "something odd"), ("INFO", "hello from the test")]
+    assert [r["message"] for r in h.logs(50, level="WARNING") if r["logger"] == "jkbms.test"] == ["something odd"]
