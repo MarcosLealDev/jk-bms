@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e3533">
+<title>JK-BMS</title>
+<link rel="stylesheet" href="/static/vendor/uPlot.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="dot" id="commsDot" title="BMS link"></span> <span id="model">JK-BMS</span></div>
+  <div class="runtime" id="runtime">—</div>
+  <div class="state" id="stateChip"></div>
+  <button type="button" class="authbtn" id="authBtn"></button>
+</header>
+<div id="banner" class="banner" hidden></div>
+<nav class="tabs" id="tabs">
+  <a href="#/status" data-page="status"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Status</span></a>
+  <a href="#/cells" data-page="cells"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="5" height="14" rx="1"/><rect x="15" y="6" width="5" height="14" rx="1"/><path d="M6 3h1M17 3h1"/></svg><span>Cells</span></a>
+  <a href="#/settings" data-page="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg><span>Settings</span></a>
+  <a href="#/control" data-page="control"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="10" rx="5"/><circle cx="16" cy="12" r="3"/></svg><span>Control</span></a>
+  <a href="#/alarms" data-page="alarms"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/></svg><span>Alarms</span><b class="badge" id="alarmBadge" hidden></b></a>
+  <a href="#/history" data-page="history"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg><span>History</span></a>
+  <a href="#/info" data-page="info"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg><span>Info</span></a>
+  <a href="#/raw" data-page="raw"><svg viewBox="0 0 24 24"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6"/></svg><span>Raw</span></a>
+</nav>
+<main id="page"></main>
+<div id="modal" class="modal" hidden><div class="modal-box" id="modalBox"></div></div>
+<div id="toast" class="toast" hidden></div>
+<script src="/static/vendor/uPlot.iife.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

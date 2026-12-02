@@ -1,0 +1,263 @@
+# JK-BMS Modbus Web Monitor
+
+A self-hosted web app that monitors and configures a **JK-BMS** over **RS485 Modbus RTU**.
+Plug a USB-RS485 adapter into a Raspberry Pi (or any Linux box), run one install script, and open the dashboard from any browser on your network.
+
+* **Live status**: pack voltage, current, power, SOC, temperatures and per-cell voltages, updated every second.
+* **Settings**: every writable BMS register, grouped like the JK phone app. Each write is read back to confirm it.
+* **Controls**: charge, discharge, balance and heating switches, clock sync, and calibration.
+* **Charge limit**: keeps SOC between two percentages (for example 30–90 %) by switching charging on and off for you.
+* **History**: charts from 1 hour to 30 days, with CSV export. Data is stored locally in SQLite.
+* **Alarms and event log**: protection alarms, every write, login and lost connection.
+* **Password protection**: anyone can view; changing anything needs a login.
+* **Lightweight**: no cloud, no account, no build step. Python with FastAPI on the server, plain JavaScript in the browser.
+
+> ⚠️ **Disclaimer**: this is an unofficial community project, not affiliated with JK / Jikong.
+> Wrong BMS settings can damage batteries or cause fires. Change protection values only if you understand them.
+> The software comes with **no warranty** (see [LICENSE](LICENSE)).
+
+---
+
+## Contents
+
+1. [What you need](#1-what-you-need)
+2. [Wiring](#2-wiring)
+3. [Install](#3-install)
+4. [First use](#4-first-use)
+5. [Configuration](#5-configuration)
+6. [Update, stop, uninstall](#6-update-stop-uninstall)
+7. [Troubleshooting](#7-troubleshooting)
+8. [Pages](#pages)
+9. [Charge limit](#charge-limit)
+10. [Security](#security)
+11. [Try it without a BMS](#try-it-without-a-bms-development)
+12. [API](#api)
+13. [JK-BMS Modbus notes](#jk-bms-modbus-notes)
+
+---
+
+## 1. What you need
+
+| Item | Notes |
+|---|---|
+| JK-BMS with an RS485 port | Tested on **JK_B1A8S10P** (the "inverter" BMS, HW 15H, SW 15.41). Other JK models that use the same Modbus register map (0x1000/0x1200/0x1400) should work. |
+| USB-RS485 adapter | Any adapter based on CH340, FTDI, CP210x or PL2303. It shows up as `/dev/ttyUSB0`. |
+| Raspberry Pi or any Linux computer | Pi 3, 4 or 5, or Zero 2 W, running Raspberry Pi OS / Debian / Ubuntu with **Python 3.9 or newer**. |
+| Network access to the Pi | The web page is served on port **8080**. |
+
+## 2. Wiring
+
+Connect the adapter's RS485 **A/B** lines to the BMS RS485 port. On inverter models the RS485 port is an RJ45 socket; see your BMS manual for its pinout.
+
+```
+USB-RS485 adapter          JK-BMS RS485 port
+   A (D+)  ───────────────  A (RS485+)
+   B (D-)  ───────────────  B (RS485-)
+   GND     ─ ─ ─ ─ ─ ─ ─ ─  GND (recommended if available)
+```
+
+* The serial settings are **115200 baud, 8 data bits, no parity, 1 stop bit**. The Modbus slave address is usually **1**; on inverter models it is set with the BMS DIP switches.
+* If nothing answers, first swap A and B. That is the most common cause.
+
+Optional quick test before installing (needs `sudo apt install mbpoll`):
+
+```bash
+mbpoll -a 1 -b 115200 -P none -t 4 -r 4609 -c 10 -1 /dev/ttyUSB0
+```
+
+If the wiring is right, this prints 10 register values instead of timeouts. `mbpoll` addresses are 1-based, so `-r 4609` reads Modbus address `0x1200`.
+
+## 3. Install
+
+On the Raspberry Pi:
+
+```bash
+sudo apt update && sudo apt install -y git python3 python3-venv
+git clone https://github.com/MarcosLealDev/jk-bms.git ~/jk-bms
+cd ~/jk-bms
+./deploy/install.sh
+```
+
+The install script does the following:
+
+1. Creates a Python virtual environment in `~/jk-bms/.venv` and installs the dependencies. Nothing is installed system-wide.
+2. Writes a default `config.json` (port `/dev/ttyUSB0`, 115200 baud, slave address 1, web port 8080).
+3. Adds your user to the `dialout` group so it can open the serial port.
+4. Runs the unit tests.
+5. Installs and starts the `jk-bms` systemd service, which starts on boot and restarts if it crashes.
+6. Prints the address to open in your browser.
+
+Then **set the password** for settings and controls:
+
+```bash
+~/jk-bms/set-password.sh
+```
+
+The password must be at least 8 characters. Until it is set, the app is read-only.
+
+## 4. First use
+
+1. Open **`http://<pi-hostname>.local:8080`** or **`http://<pi-ip>:8080`**.
+2. The **Status** page should show your pack voltage, SOC and cells within a few seconds.
+   A green dot in the header means the BMS is answering.
+3. To change anything, click **Log in** in the header and use the password you just set.
+
+## 5. Configuration
+
+The app reads `~/jk-bms/config.json`. Any key you set there overrides the defaults in `jkbms/config.py`.
+
+```json
+{
+  "serial": {"port": "/dev/ttyUSB0", "baudrate": 115200, "unit": 1, "frame_gap": 0.04},
+  "poll":   {"live_interval": 1.0, "settings_interval": 30, "info_interval": 60},
+  "http":   {"host": "0.0.0.0", "port": 8080},
+  "history": {"sample_interval": 10, "raw_days": 30, "minute_days": 365},
+  "auth":   {"session_hours": 12}
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `serial.port` | Serial device. Use a stable path such as `/dev/serial/by-id/usb-…` if you have several USB adapters. |
+| `serial.unit` | Modbus slave address of the BMS. |
+| `serial.frame_gap` | Silence between requests, in seconds. The BMS needs at least 0.02. |
+| `http.port` | Web port. |
+| `history.*` | Samples are kept every 10 s for 30 days, then as 1-minute averages for a year (about 150 MB). |
+| `auth.session_hours` | How long a login lasts. |
+
+After editing, restart the service: `sudo systemctl restart jk-bms`.
+
+## 6. Update, stop, uninstall
+
+```bash
+# update to the latest version (your config, password and history are kept)
+cd ~/jk-bms && git pull && ./deploy/install.sh
+
+# status and logs
+systemctl status jk-bms
+journalctl -u jk-bms -f
+
+# stop / start
+sudo systemctl stop jk-bms
+sudo systemctl start jk-bms
+
+# uninstall
+sudo systemctl disable --now jk-bms
+sudo rm /etc/systemd/system/jk-bms.service && sudo systemctl daemon-reload
+rm -rf ~/jk-bms            # also deletes history and the password file
+```
+
+To deploy from your own computer instead, run `./deploy/deploy.sh user@pi-hostname`. It copies your checkout to `~/jk-bms` on the Pi with rsync and runs the installer there.
+
+## 7. Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| Red dot / "No communication with the BMS" | Check the wiring and try swapping A and B. Check the slave address (`serial.unit`), and that the adapter is `/dev/ttyUSB0` (`ls /dev/ttyUSB*`). Make sure no other program is using the port (`sudo fuser /dev/ttyUSB0`). |
+| `Permission denied: /dev/ttyUSB0` | Your user is not in `dialout` yet. Log out and back in, or reboot. |
+| Page does not load | Check `systemctl status jk-bms` and `journalctl -u jk-bms -n 50`. The port may be taken; change `http.port`. |
+| "Settings are locked" | Run `~/jk-bms/set-password.sh`, then log in. |
+| Forgot the password | Run `~/jk-bms/set-password.sh` again. It replaces the old one and logs everyone out. |
+| `mbpoll` / other tools cannot open the port | The service opens the port exclusively. Run `sudo systemctl stop jk-bms` first. |
+| Values look wrong for my model | Run `~/jk-bms/.venv/bin/python -m jkbms.dump` with the service stopped. Then compare with the JK app and open an issue with the output. |
+
+## Pages
+
+| Page | What it shows / does |
+|---|---|
+| Status | Charge, discharge and balance state; pack V, A and W; SOC; capacity; cycles; temperatures; and the cells, laid out like the JK app |
+| Cells | Per-cell voltage and wire resistance, min/max, deviation chart, wire alarms |
+| Settings | Every writable register, grouped. Edit, review the changes, then save. Each value is written and verified by reading it back. |
+| Control | Charge, discharge, balance and heating switches; [charge limit](#charge-limit); clock sync; emergency; shutdown; one-key LFP/NMC/LTO presets; V/A calibration |
+| Alarms | 24 protection alarm bits, release timers, sensor presence, event log |
+| History | Charts of V, A, SOC, temperatures, cells and cell delta, from 1 h to 30 d, with CSV export |
+| Info | Device model and versions, comms statistics, searchable table of all registers |
+| Raw | Direct block reads of any register range, with decoded fields, for debugging |
+
+## Charge limit
+
+**Control → Charge limit** keeps the battery inside an SOC window, for example to make LiFePO4 last longer by not sitting at 100 %.
+
+* Charging continues until SOC reaches the **stop %**. The app then turns the BMS charge switch off.
+* When SOC falls to the **start %**, the app turns charging back on.
+* With the limit enabled, the **Charge** switch means "charging allowed". If it is off, charging stays off.
+* With the limit disabled, the Charge switch is manual again.
+
+The limit runs inside the service, so it keeps working without a browser open and survives restarts.
+It relies on the BMS's own SOC estimate. All BMS protections stay active.
+
+## Security
+
+* **Viewing is open; writing needs a login.** The BMS does **not** password-protect Modbus writes. Anyone who can reach the serial port, or an unprotected web UI, can change it.
+* The password is stored as a salted PBKDF2-SHA256 hash in `data/auth.json` (file mode 600). Sessions use signed HttpOnly cookies.
+* After 5 wrong passwords, the address is blocked for 5 minutes.
+* Risky actions (cell count, calibration, presets, shutdown) need a typed confirmation.
+* The app serves **plain HTTP**. Keep it on your LAN or a VPN such as Tailscale or WireGuard, and **do not expose port 8080 to the internet**.
+* The device info area includes the BMS Bluetooth passcodes. Anyone who can open the **Raw** page can read them, so keep the app on a trusted network.
+
+## Try it without a BMS (development)
+
+The simulator serves a real captured register dump (serial number and passcodes removed), with values that change slightly over time:
+
+```bash
+git clone https://github.com/MarcosLealDev/jk-bms.git && cd jk-bms
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest httpx
+.venv/bin/python -m pytest -q                       # unit tests
+JKBMS_SIMULATE=1 .venv/bin/python -m jkbms.main     # open http://localhost:8080
+.venv/bin/python -m jkbms.passwd                    # set a password to try writes
+```
+
+Project layout:
+
+```
+jkbms/registers.py   register map, parsed from JK-BMS_v0.2.csv (+ overrides: names, scales, limits)
+jkbms/codec.py       bytes <-> values (big-endian, packed bytes, bit fields)
+jkbms/bus.py         Modbus RTU via minimalmodbus (block reads, frame gap, retries)
+jkbms/poller.py      polling loop, snapshot, verified writes
+jkbms/charge_limit.py SOC window that drives the charge switch
+jkbms/history.py     SQLite history and event log
+jkbms/api.py         REST + WebSocket (FastAPI)
+web/                 single-page UI (vanilla JS, uPlot)
+deploy/              install.sh, systemd unit, deploy.sh
+```
+
+## API
+
+| Method | Path | Auth |
+|---|---|---|
+| GET | `/api/snapshot` — all decoded values | — |
+| WS | `/ws` — snapshot pushed after every poll | — |
+| GET | `/api/registers` — register metadata | — |
+| GET | `/api/history?start&end&metrics&cells`, `/api/history.csv` | — |
+| GET | `/api/events` | — |
+| GET | `/api/raw?address&count` | — |
+| GET | `/api/auth` · POST `/api/login` `{"password"}` · POST `/api/logout` | — |
+| PUT | `/api/settings/{tag}` `{"value", "confirm"?}` | login |
+| POST | `/api/command/{tag}` | login |
+| GET / PUT | `/api/charge-limit` `{"enabled", "start_soc", "stop_soc", "charge_on"}` | PUT: login |
+
+## JK-BMS Modbus notes
+
+These findings were checked on a real device and may help other projects:
+
+* **Addressing**: request the CSV "Register (hex)" value directly (area base + byte offset).
+  * Areas: settings `0x1000`, live data `0x1200`, device info `0x1400`, write-only commands `0x1600`.
+  * A block read from address R returns the area's bytes contiguously: word *k* holds byte offset (R − base) + 2k.
+* **Reads**: the start address must be **even**, and one read can return at most about 110 words. The app reads ≤100 words per request.
+* **Byte order**: big-endian, with 32-bit values high word first. In packed UINT8 pairs, the first CSV row is the high byte.
+* **Timing**: the BMS needs **≥ 20 ms of silence between frames**. With less, about half the requests go unanswered.
+  `minimalmodbus` with a 40 ms gap works reliably; `pymodbus` 3.x had trouble with this adapter.
+* **Clock**: the RTC (`0x1300`) counts seconds since 2020-01-01 in **local** time.
+* **Missing temperature sensors** read −200 °C.
+* **Writes are not password-protected** on the Modbus side.
+
+The register map `JK-BMS_v0.2.csv` was translated from JK's Chinese protocol document. Corrections are welcome.
+
+## Contributing
+
+Issues and pull requests are welcome, especially register dumps from other JK models (`python -m jkbms.dump --save dump.json`).
+**Remove the serial number and passcodes from a dump before sharing it.**
+
+## License
+
+[MIT](LICENSE). Bundles [uPlot](https://github.com/leeoniya/uPlot) (MIT).

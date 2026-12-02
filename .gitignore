@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+config.json
+.DS_Store
+*.tmp
+# phone screenshots used as design reference (not redistributed)
+IMG_*
