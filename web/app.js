@@ -822,9 +822,9 @@ pages.raw = {
       for (let i = 0; i < w.length; i += 8) {
         const chunk = w.slice(i, i + 8);
         const ascii = chunk.map((x) => x == null ? "••" : [x >> 8, x & 255].map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("")).join("");
-        rows.push(`<tr><td>0x${(addr + 2 * i).toString(16).toUpperCase()}</td><td>${chunk.map((x) => x == null ? '<span class="muted" title="Passcode: log in to show">••••</span>' : x.toString(16).toUpperCase().padStart(4, "0")).join(" ")}</td><td>${esc(ascii)}</td></tr>`);
+        rows.push(`<tr><td>0x${(addr + 2 * i).toString(16).toUpperCase()}</td><td>${chunk.map((x) => x == null ? '<span class="muted" title="Serial number / passcode: log in to show">••••</span>' : x.toString(16).toUpperCase().padStart(4, "0")).join(" ")}</td><td>${esc(ascii)}</td></tr>`);
       }
-      if (r.masked && r.masked.length) rows.push('<tr><td colspan="3" class="muted">•••• = BMS passcode, hidden. Log in to show it.</td></tr>');
+      if (r.masked && r.masked.length) rows.push('<tr><td colspan="3" class="muted">•••• = BMS serial number or passcode, hidden. Log in to show it.</td></tr>');
       $("#rOut").innerHTML = rows.join("");
       // decode the fields covered by this read
       const bytes = []; w.forEach((x) => bytes.push((x ?? 0) >> 8, (x ?? 0) & 255));

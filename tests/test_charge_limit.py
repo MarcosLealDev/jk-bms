@@ -113,12 +113,14 @@ def test_api_drives_charge_switch(client):
     assert "charge_limit" in kinds
 
 
-def test_raw_hides_passcodes_unless_logged_in(client):
+def test_raw_hides_serial_and_passcodes_unless_logged_in(client):
     from jkbms.api import mask_secrets
-    assert mask_secrets(0x1436, [1, 2, 3])[1] == [1, 2]            # 0x1438.. masked, 0x1436 not
-    r = client.get("/api/raw", params={"address": 0x1430, "count": 40}).json()
+    assert mask_secrets(0x1424, [1, 2, 3])[1] == [2]               # 0x1428.. masked, 0x1424/6 not
+    assert mask_secrets(0x1448, [1] * 12)[1] == [4, 5, 6, 7, 8, 9, 10, 11]   # 0x1450..0x145F
+    r = client.get("/api/raw", params={"address": 0x1400, "count": 64}).json()
     assert r["masked"] and all(r["words"][k] is None for k in r["masked"])
-    assert r["words"][0] is not None                               # 0x1430 is not secret
+    assert r["words"][0] is not None                               # model name is not secret
+    assert all(r["words"][k] is None for k in range(0x14, 0x24))   # 0x1428..0x1447
     client.post("/api/login", json={"password": "test-password-1"})
-    r = client.get("/api/raw", params={"address": 0x1430, "count": 40}).json()
+    r = client.get("/api/raw", params={"address": 0x1400, "count": 64}).json()
     assert r["masked"] == [] and None not in r["words"]

@@ -193,7 +193,7 @@ It relies on the BMS's own SOC estimate. All BMS protections stay active.
 * After 5 wrong passwords, the address is blocked for 5 minutes.
 * Risky actions (cell count, calibration, presets, shutdown) need a typed confirmation.
 * The app serves **plain HTTP**. Keep it on your LAN or a VPN such as Tailscale or WireGuard, and **do not expose port 8080 to the internet**.
-* The device info area includes the BMS Bluetooth passcodes. The **Raw** page hides them (shown as `••••`) unless you are logged in.
+* The device info area includes the BMS Bluetooth passcodes. The **Raw** page hides them and the serial number (shown as `••••`) unless you are logged in.
 
 ## Try it without a BMS (development)
 

@@ -33,9 +33,12 @@ class ChargeLimitBody(BaseModel):
     charge_on: bool = True
 
 
-# Device-info bytes that hold the BMS passcodes (Bluetooth device / setup passcodes).
-# Hidden from /api/raw unless logged in. Absolute Modbus addresses, end exclusive.
-SECRET_RANGES = ((0x1438, 0x1448),   # device passcode
+# Device-info bytes that hold the BMS serial number and passcodes (Bluetooth
+# device / setup passcodes). Hidden from /api/raw unless logged in.
+# Absolute Modbus addresses, end exclusive.
+SECRET_RANGES = ((0x1428, 0x1438),   # serial number (device name slot)
+                 (0x1438, 0x1448),   # device passcode
+                 (0x1450, 0x145C),   # serial number
                  (0x145C, 0x1460),   # passcode (after the serial number)
                  (0x1470, 0x1480))   # setup passcode
 
