@@ -33,6 +33,24 @@ class ChargeLimitBody(BaseModel):
     charge_on: bool = True
 
 
+# Device-info bytes that hold the BMS passcodes (Bluetooth device / setup passcodes).
+# Hidden from /api/raw unless logged in. Absolute Modbus addresses, end exclusive.
+SECRET_RANGES = ((0x1438, 0x1448),   # device passcode
+                 (0x145C, 0x1460),   # passcode (after the serial number)
+                 (0x1470, 0x1480))   # setup passcode
+
+
+def mask_secrets(address: int, words: list) -> tuple:
+    """Replace words that overlap a passcode with None; return (words, masked indexes)."""
+    out, masked = list(words), []
+    for k in range(len(out)):
+        a = address + 2 * k                       # word k covers bytes a, a+1
+        if any(lo <= a + 1 and a < hi for lo, hi in SECRET_RANGES):
+            out[k] = None
+            masked.append(k)
+    return out, masked
+
+
 def build_router(app: FastAPI) -> APIRouter:
     r = APIRouter(prefix="/api")
 
@@ -138,14 +156,18 @@ def build_router(app: FastAPI) -> APIRouter:
         return {"ok": True}
 
     @r.get("/raw")
-    async def raw(address: int = Query(..., ge=0, le=0xFFFF), count: int = Query(16, ge=1, le=MAX_READ_WORDS)):
+    async def raw(request: Request, address: int = Query(..., ge=0, le=0xFFFF),
+                  count: int = Query(16, ge=1, le=MAX_READ_WORDS)):
         if address % 2:
             raise HTTPException(400, "JK-BMS requires an even start address")
         try:
             words = await asyncio.to_thread(poller().bus.read_words, address, count)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(502, str(e)) from None
-        return {"address": address, "words": words}
+        masked = []
+        if auth().token_expiry(request.cookies.get(COOKIE)) is None:
+            words, masked = mask_secrets(address, words)
+        return {"address": address, "words": words, "masked": masked}
 
     @r.get("/history")
     async def get_history(start: Optional[float] = None, end: Optional[float] = None,

@@ -111,3 +111,14 @@ def test_api_drives_charge_switch(client):
     assert client.put("/api/charge-limit", json={"enabled": True, "start_soc": 60, "stop_soc": 62}).status_code == 400
     kinds = [e["kind"] for e in client.get("/api/events").json()]
     assert "charge_limit" in kinds
+
+
+def test_raw_hides_passcodes_unless_logged_in(client):
+    from jkbms.api import mask_secrets
+    assert mask_secrets(0x1436, [1, 2, 3])[1] == [1, 2]            # 0x1438.. masked, 0x1436 not
+    r = client.get("/api/raw", params={"address": 0x1430, "count": 40}).json()
+    assert r["masked"] and all(r["words"][k] is None for k in r["masked"])
+    assert r["words"][0] is not None                               # 0x1430 is not secret
+    client.post("/api/login", json={"password": "test-password-1"})
+    r = client.get("/api/raw", params={"address": 0x1430, "count": 40}).json()
+    assert r["masked"] == [] and None not in r["words"]
