@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 
 # loggers whose records go to the database
-LOGGERS = ("", "uvicorn", "uvicorn.error")
+LOGGERS = ("", "uvicorn")          # uvicorn.error propagates to uvicorn (which does not propagate)
 
 
 class DbLogHandler(logging.Handler):
