@@ -37,7 +37,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         h = cfg["history"]
         if h.get("backend") == "postgres":
             from .history_pg import PgHistory
-            app.state.history = PgHistory(h["postgres"], h["sample_interval"], h["retention_days"])
+            app.state.history = PgHistory(h["postgres"], h["sample_interval"], h["retention_days"],
+                                           timescaledb=h.get("timescaledb", "auto"))
         else:
             app.state.history = History(h["db"], h["sample_interval"], h["raw_days"], h["minute_days"])
         app.state.poller = Poller(make_bus(cfg), cfg, app.state.history)

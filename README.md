@@ -152,6 +152,19 @@ By default history is stored in a local SQLite file. To keep **2 years** of hist
   It is safe to run again.
 * **Protect the config file:** `config.json` now contains a password, so run `chmod 600 config.json`.
 
+#### TimescaleDB (recommended for PostgreSQL)
+
+If the [TimescaleDB](https://github.com/timescale/timescaledb) extension is installed in the database, the app uses it automatically (`"timescaledb": "auto"`; set `"off"` to disable):
+
+* **Raw samples:** 10 s samples go in a **hypertable** (7-day chunks), **compressed after 7 days**. Each cell has its own column.
+* **Averages:** `samples_1m` and `samples_1h` are **continuous aggregates**. They are real-time, so charts include the latest seconds.
+* **Retention:** a retention policy deletes data older than `retention_days`.
+* **Background jobs:** the database runs compression, aggregate refresh and retention itself.
+* **Existing data:** a plain PostgreSQL history is converted once, automatically, keeping its rows.
+
+Enable the extension once as a superuser in the app's database: `CREATE EXTENSION timescaledb;`.
+For example, with the `timescale/timescaledb-ha:pg18` Docker image.
+
 ## 6. Update, stop, uninstall
 
 ```bash
@@ -243,7 +256,7 @@ jkbms/bus.py         Modbus RTU via minimalmodbus (block reads, frame gap, retri
 jkbms/poller.py      polling loop, snapshot, verified writes
 jkbms/charge_limit.py SOC window that drives the charge switch
 jkbms/history.py     SQLite history and event log
-jkbms/history_pg.py  PostgreSQL history (monthly partitions, 1 min / 1 h rollups)
+jkbms/history_pg.py  PostgreSQL history: plain (monthly partitions + rollups) or TimescaleDB (hypertable + continuous aggregates)
 jkbms/api.py         REST + WebSocket (FastAPI)
 web/                 single-page UI (vanilla JS, uPlot)
 deploy/              install.sh, systemd unit, deploy.sh

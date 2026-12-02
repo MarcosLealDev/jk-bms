@@ -12,6 +12,18 @@ Charts are downsampled inside PostgreSQL: a query picks the coarsest table
 that still gives ~max_points buckets and returns at most that many rows, so
 a 2-year chart reads ~17 k hourly rows instead of 6 M raw ones.
 
+TimescaleDB mode (automatic when the extension is installed in the database,
+unless history.timescaledb = "off"):
+
+  samples      hypertable (7-day chunks), one column per cell (cell1..cell32),
+               compressed after 7 days, retention policy
+  samples_1m   continuous aggregate on samples      (real-time)
+  samples_1h   continuous aggregate on samples_1m   (hierarchical, real-time)
+  events       regular table
+
+The database keeps aggregates, compression and retention up to date itself.
+An existing plain layout is converted once, keeping its rows.
+
 Writes never block the poller: rows go to a queue and a background thread
 inserts them. If the server is unreachable, rows are kept in memory (up to
 `buffer_rows`) and written when it comes back; rollups are then recomputed
@@ -41,6 +53,8 @@ RETRY_AFTER = 30           # s before reconnecting after an error
 _COLS = ", ".join(f'"{m}"' for m in METRICS)
 _COL_DEFS = ", ".join(f'"{m}" real' for m in METRICS)
 _AVG = ", ".join(f'avg("{m}")::real AS "{m}"' for m in METRICS)
+_CELLS = [f"cell{i + 1}" for i in range(MAX_CELLS)]
+_CELL_COLS = ", ".join(_CELLS)
 
 
 def _conninfo(pg: dict, dbname: Optional[str] = None) -> dict:
@@ -72,11 +86,14 @@ CREATE TABLE IF NOT EXISTS samples_1m (
     ts timestamptz PRIMARY KEY, n smallint, {_COL_DEFS}, cells real[]);
 CREATE TABLE IF NOT EXISTS samples_1h (
     ts timestamptz PRIMARY KEY, n integer, {_COL_DEFS}, cells real[]);
+""" + """
 CREATE TABLE IF NOT EXISTS events (
     id bigserial PRIMARY KEY, ts timestamptz NOT NULL, kind text NOT NULL, tag text, message text);
 CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
 CREATE INDEX IF NOT EXISTS events_kind_ts ON events (kind, ts);
+CREATE TABLE IF NOT EXISTS jkbms_meta (key text PRIMARY KEY, value text);
 """
+EVENTS_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS events"):]
 
 
 def _month(dt: datetime, add: int = 0) -> datetime:
@@ -86,8 +103,10 @@ def _month(dt: datetime, add: int = 0) -> datetime:
 
 class PgHistory:
     def __init__(self, pg: dict, sample_interval: int = 10, retention_days: int = 730,
-                 buffer_rows: int = 20000):
+                 buffer_rows: int = 20000, timescaledb: str = "auto"):
         self.pg = pg
+        self.use_ts = str(timescaledb).lower() not in ("off", "false", "no", "0")
+        self.ts = False                     # True once the TimescaleDB layout is active
         self.sample_interval = sample_interval
         self.retention_days = retention_days
         self._last_sample = 0.0
@@ -137,10 +156,16 @@ class PgHistory:
         bucket = max(bucket, {"samples": 1, "samples_1m": 60, "samples_1h": 3600}[table])
         avg_cols = "".join(f', round(avg("{m}")::numeric, 4)::float8' for m in metrics)
         b = "floor(extract(epoch FROM ts) / %(b)s)"
-        sql = (f"SELECT {b} AS b, max(extract(epoch FROM ts))::bigint{avg_cols} FROM {table} "
-               f"WHERE ts BETWEEN to_timestamp(%(s)s) AND to_timestamp(%(e)s) GROUP BY 1 ORDER BY 1")
         args = {"b": bucket, "s": start, "e": end}
+        where = "WHERE ts BETWEEN to_timestamp(%(s)s) AND to_timestamp(%(e)s)"
         with self._read() as c:
+            if self._layout(c) == "timescaledb":
+                cell_cols = "".join(f", round(avg({x})::numeric, 4)::float8" for x in _CELLS) if cells else ""
+                rows = c.execute(f"SELECT {b} AS b, max(extract(epoch FROM ts))::bigint{avg_cols}{cell_cols} "
+                                 f"FROM {table} {where} GROUP BY 1 ORDER BY 1", args).fetchall()
+                return _result(table, bucket, metrics, rows, cells)
+            sql = (f"SELECT {b} AS b, max(extract(epoch FROM ts))::bigint{avg_cols} FROM {table} "
+                   f"{where} GROUP BY 1 ORDER BY 1")
             rows = c.execute(sql, args).fetchall()
             crow = []
             if cells:
@@ -172,8 +197,13 @@ class PgHistory:
         return [{"ts": r[0], "kind": r[1], "tag": r[2], "message": r[3]} for r in rows]
 
     def status(self) -> dict:
-        return {"backend": "postgres", "ok": self.ok, "error": self.error,
+        return {"backend": "postgres", "timescaledb": self.ts, "ok": self.ok, "error": self.error,
                 "queued": self._q.qsize() + len(self._pending), "dropped": self.dropped}
+
+    def _layout(self, c: psycopg.Connection) -> str:
+        if self.ts:
+            return "timescaledb"
+        return layout(c)
 
     def close(self) -> None:
         self._stop.set()
@@ -237,7 +267,15 @@ class PgHistory:
                     continue
                 try:
                     conn = psycopg.connect(**_conninfo(self.pg), autocommit=True)
-                    conn.execute(SCHEMA)
+                    if self.use_ts and has_timescaledb(conn):
+                        setup_timescaledb(conn, self.retention_days)
+                        self.ts = True
+                    elif layout(conn) == "timescaledb":
+                        raise RuntimeError("database uses the TimescaleDB layout but the extension "
+                                           "is not available (or history.timescaledb is off)")
+                    else:
+                        conn.execute(SCHEMA)
+                        self.ts = False
                     self._maintain(conn)
                     last_maint = now
                     if not self.ok:
@@ -290,22 +328,23 @@ class PgHistory:
         with conn.transaction():
             with conn.cursor() as cur:
                 if samples:
-                    self._ensure_partitions(conn, min(s[0] for s in samples), max(s[0] for s in samples))
-                    ph = ", ".join(["%s"] * (len(METRICS) + 1))
-                    cur.executemany(f"INSERT INTO samples (ts, {_COLS}, cells) "
-                                    f"VALUES (to_timestamp(%s), {ph}) ON CONFLICT (ts) DO NOTHING", samples)
+                    if not self.ts:
+                        self._ensure_partitions(conn, min(s[0] for s in samples), max(s[0] for s in samples))
+                    insert_samples(cur, "timescaledb" if self.ts else "plain", samples)
                 if events:
                     cur.executemany("INSERT INTO events (ts, kind, tag, message) "
                                     "VALUES (to_timestamp(%s), %s, %s, %s)", events)
         for _ in items:
             self._pending.popleft()
-        if samples:
+        if samples and not self.ts:          # TimescaleDB refreshes its own aggregates
             first = min(s[0] for s in samples)
             self._dirty_since = first if self._dirty_since is None else min(self._dirty_since, first)
         self.ok, self.error = True, None
 
     # --------------------------------------------------- rollups/maintenance
     def _rollup(self, conn: psycopg.Connection) -> None:
+        if self.ts:                          # continuous aggregates refresh themselves
+            self._dirty_since = None
         if self._dirty_since is None:
             return
         since = self._dirty_since
@@ -320,10 +359,13 @@ class PgHistory:
             d = _month(d, 1)
 
     def _maintain(self, conn: psycopg.Connection) -> None:
+        cutoff = time.time() - self.retention_days * 86400
+        if self.ts:                              # samples/aggregates: TimescaleDB policies
+            conn.execute("DELETE FROM events WHERE ts < to_timestamp(%s)", (cutoff,))
+            return
         now = datetime.now(timezone.utc)
         for k in range(0, 3):                   # this month and the next two
             ensure_partition(conn, _month(now, k))
-        cutoff = time.time() - self.retention_days * 86400
         drop_old_partitions(conn, cutoff)
         conn.execute("DELETE FROM samples_1m WHERE ts < to_timestamp(%s)", (cutoff,))
         conn.execute("DELETE FROM samples_1h WHERE ts < to_timestamp(%s)", (cutoff,))
@@ -369,3 +411,99 @@ def rollup(conn: psycopg.Connection, since: float) -> None:
                            GROUP BY ts) c ON c.ts = a.ts
                 ON CONFLICT (ts) DO UPDATE SET n = EXCLUDED.n, {upd}, cells = EXCLUDED.cells""",
             {"s": since})
+
+
+# ------------------------------------------------------------------ helpers
+def _result(table: str, bucket: int, metrics: list, rows: list, cells: bool) -> dict[str, Any]:
+    """Build the API result from rows: (b, ts, *metrics, *cell1..cell32)."""
+    n = len(metrics)
+    res: dict[str, Any] = {"table": table, "bucket": bucket, "ts": [r[1] for r in rows],
+                           "series": {m: [r[2 + i] for r in rows] for i, m in enumerate(metrics)}}
+    if cells:
+        cols = [[r[2 + n + i] for r in rows] for i in range(MAX_CELLS)]
+        while cols and all(v is None for v in cols[-1]):   # drop cells that are not fitted
+            cols.pop()
+        res["cells"] = cols
+    return res
+
+
+def layout(conn: psycopg.Connection) -> str:
+    """'timescaledb', 'plain' or 'none' (no samples table yet)."""
+    row = conn.execute("SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                       "WHERE n.nspname = current_schema() AND c.relname = 'samples'").fetchone()
+    if row is None:
+        return "none"
+    return "plain" if row[0] == "p" else "timescaledb"
+
+
+def has_timescaledb(conn: psycopg.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'").fetchone() is not None
+
+
+def insert_samples(cur, lay: str, samples: list) -> None:
+    """samples: (epoch, *METRICS values, cells list)."""
+    ph = ", ".join(["%s"] * len(METRICS))
+    if lay == "timescaledb":
+        rows = [(s[0], *s[1:-1], *(list(s[-1][:MAX_CELLS]) + [None] * (MAX_CELLS - len(s[-1][:MAX_CELLS]))))
+                for s in samples]
+        cph = ", ".join(["%s"] * MAX_CELLS)
+        cur.executemany(f"INSERT INTO samples (ts, {_COLS}, {_CELL_COLS}) "
+                        f"VALUES (to_timestamp(%s), {ph}, {cph}) ON CONFLICT (ts) DO NOTHING", rows)
+    else:
+        cur.executemany(f"INSERT INTO samples (ts, {_COLS}, cells) "
+                        f"VALUES (to_timestamp(%s), {ph}, %s) ON CONFLICT (ts) DO NOTHING", samples)
+
+
+def _cagg_sql(name: str, src: str, unit: str, n_expr: str) -> str:
+    avgs = ", ".join(f'avg("{m}")::real AS "{m}"' for m in METRICS)
+    cavgs = ", ".join(f"avg({x})::real AS {x}" for x in _CELLS)
+    return (f"CREATE MATERIALIZED VIEW IF NOT EXISTS {name} "
+            f"WITH (timescaledb.continuous, timescaledb.materialized_only = false) AS "
+            f"SELECT time_bucket(INTERVAL '1 {unit}', ts) AS ts, {n_expr} AS n, {avgs}, {cavgs} "
+            f"FROM {src} GROUP BY 1 WITH NO DATA")
+
+
+def setup_timescaledb(conn: psycopg.Connection, retention_days: int) -> None:
+    """Create (or convert to) the TimescaleDB layout. Idempotent; needs the extension installed."""
+    lay = layout(conn)
+    converted = False
+    if lay != "timescaledb":
+        cols = ", ".join(f'"{m}" real' for m in METRICS) + ", " + ", ".join(f"{x} real" for x in _CELLS)
+        with conn.transaction():
+            if lay == "plain":
+                for t in ("samples", "samples_1m", "samples_1h"):
+                    conn.execute(f"ALTER TABLE IF EXISTS {t} RENAME TO {t}_plain")
+            conn.execute(f"CREATE TABLE samples (ts timestamptz NOT NULL, {cols}, PRIMARY KEY (ts))")
+            conn.execute("SELECT create_hypertable('samples', by_range('ts', INTERVAL '7 days'))")
+            if lay == "plain":
+                cells = ", ".join(f"cells[{i + 1}]" for i in range(MAX_CELLS))
+                conn.execute(f"INSERT INTO samples (ts, {_COLS}, {_CELL_COLS}) "
+                             f"SELECT ts, {_COLS}, {cells} FROM samples_plain ON CONFLICT DO NOTHING")
+                converted = True
+    conn.execute(EVENTS_SCHEMA)
+    hyper = conn.execute("SELECT compression_enabled FROM timescaledb_information.hypertables "
+                         "WHERE hypertable_name = 'samples'").fetchone()
+    if hyper and not hyper[0]:
+        conn.execute("ALTER TABLE samples SET (timescaledb.compress, timescaledb.compress_orderby = 'ts DESC')")
+    conn.execute(_cagg_sql("samples_1m", "samples", "minute", "count(*)::integer"))
+    conn.execute(_cagg_sql("samples_1h", "samples_1m", "hour", "sum(n)::integer"))
+    conn.execute("SELECT add_compression_policy('samples', INTERVAL '7 days', if_not_exists => true)")
+    conn.execute("SELECT add_continuous_aggregate_policy('samples_1m', start_offset => INTERVAL '3 days', "
+                 "end_offset => INTERVAL '1 minute', schedule_interval => INTERVAL '5 minutes', "
+                 "if_not_exists => true)")
+    conn.execute("SELECT add_continuous_aggregate_policy('samples_1h', start_offset => INTERVAL '7 days', "
+                 "end_offset => INTERVAL '1 hour', schedule_interval => INTERVAL '30 minutes', "
+                 "if_not_exists => true)")
+    keep = f"{int(retention_days)} days"
+    for rel in ("samples", "samples_1m", "samples_1h"):     # re-create so a changed retention applies
+        conn.execute("SELECT remove_retention_policy(%s, if_exists => true)", (rel,))
+        conn.execute("SELECT add_retention_policy(%s, %s::interval)", (rel, keep))
+    if converted:
+        conn.execute("CALL refresh_continuous_aggregate('samples_1m', NULL, NULL)")
+        conn.execute("CALL refresh_continuous_aggregate('samples_1h', NULL, NULL)")
+    for t in ("samples_1h_plain", "samples_1m_plain", "samples_plain"):
+        conn.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
+    conn.execute("INSERT INTO jkbms_meta VALUES ('layout', 'timescaledb') "
+                 "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
+    if converted:
+        log.info("converted history to the TimescaleDB layout")
