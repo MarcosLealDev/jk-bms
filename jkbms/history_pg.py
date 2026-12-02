@@ -107,6 +107,7 @@ class PgHistory:
         self.pg = pg
         self.use_ts = str(timescaledb).lower() not in ("off", "false", "no", "0")
         self.ts = False                     # True once the TimescaleDB layout is active
+        self.ncells = 0                     # cells seen in live data (limits per-cell queries)
         self.sample_interval = sample_interval
         self.retention_days = retention_days
         self._last_sample = 0.0
@@ -138,6 +139,7 @@ class PgHistory:
         row = [None if (m.startswith("TempBat") and x is not None and x <= -100) else x
                for m, x in zip(METRICS, row)]
         cells = [c["v"] for c in snap.get("derived", {}).get("cells", [])][:MAX_CELLS]
+        self.ncells = max(self.ncells, len(cells))
         self._q.put(("s", float(int(now)), row, cells))
 
     def event(self, kind: str, tag: Optional[str], message: str) -> None:
@@ -160,7 +162,8 @@ class PgHistory:
         where = "WHERE ts BETWEEN to_timestamp(%(s)s) AND to_timestamp(%(e)s)"
         with self._read() as c:
             if self._layout(c) == "timescaledb":
-                cell_cols = "".join(f", round(avg({x})::numeric, 4)::float8" for x in _CELLS) if cells else ""
+                used = _CELLS[:self.ncells] if self.ncells else _CELLS
+                cell_cols = "".join(f", round(avg({x})::numeric, 4)::float8" for x in used) if cells else ""
                 rows = c.execute(f"SELECT {b} AS b, max(extract(epoch FROM ts))::bigint{avg_cols}{cell_cols} "
                                  f"FROM {table} {where} GROUP BY 1 ORDER BY 1", args).fetchall()
                 return _result(table, bucket, metrics, rows, cells)
@@ -420,7 +423,8 @@ def _result(table: str, bucket: int, metrics: list, rows: list, cells: bool) -> 
     res: dict[str, Any] = {"table": table, "bucket": bucket, "ts": [r[1] for r in rows],
                            "series": {m: [r[2 + i] for r in rows] for i, m in enumerate(metrics)}}
     if cells:
-        cols = [[r[2 + n + i] for r in rows] for i in range(MAX_CELLS)]
+        width = (len(rows[0]) - 2 - n) if rows else 0
+        cols = [[r[2 + n + i] for r in rows] for i in range(width)]
         while cols and all(v is None for v in cols[-1]):   # drop cells that are not fitted
             cols.pop()
         res["cells"] = cols
