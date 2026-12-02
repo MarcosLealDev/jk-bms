@@ -33,6 +33,10 @@ DEFAULTS = {
         "sample_interval": 10,      # seconds
         "raw_days": 30,
         "minute_days": 365,
+        # "sqlite" (default, local file) or "postgres" (see history.postgres)
+        "backend": "sqlite",
+        "retention_days": 730,      # postgres: keep everything (10 s, 1 min, 1 h, events) this long
+        "postgres": {"host": "", "port": 5432, "user": "", "password": "", "dbname": "jk_bms"},
     },
     "auth": {
         "file": str(ROOT / "data" / "auth.json"),   # created by: ~/jk-bms/set-password.sh

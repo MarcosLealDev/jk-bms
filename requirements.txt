@@ -2,3 +2,4 @@ minimalmodbus==2.1.1
 pyserial==3.5
 fastapi==0.165.0
 uvicorn[standard]==0.55.0
+psycopg[binary]==3.2.13

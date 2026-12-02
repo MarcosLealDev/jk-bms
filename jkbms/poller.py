@@ -155,6 +155,7 @@ class Poller:
             "values": v,
             "derived": self._derived(v) if "live" in self.buffers else {},
             "charge_limit": self.charge_limit.status() if self.charge_limit else None,
+            "history": self.history.status() if hasattr(self.history, "status") else None,
         }
 
     def _publish(self, record: bool = True) -> None:

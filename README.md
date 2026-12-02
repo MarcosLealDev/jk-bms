@@ -127,6 +127,31 @@ The app reads `~/jk-bms/config.json`. Any key you set there overrides the defaul
 
 After editing, restart the service: `sudo systemctl restart jk-bms`.
 
+### Optional: store history in PostgreSQL
+
+By default history is stored in a local SQLite file. To keep **2 years** of history on a PostgreSQL server (version 12 or newer, no extensions needed), add this to `config.json`:
+
+```json
+"history": {
+  "backend": "postgres",
+  "retention_days": 730,
+  "postgres": {"host": "192.168.1.10", "port": 5432, "user": "jkbms", "password": "…", "dbname": "jk_bms"}
+}
+```
+
+* The database is created on first start if the user is allowed to create databases. Otherwise create it yourself and grant the user access.
+  The tables are created automatically.
+* **Layout:**
+  * 10 s samples go in a table **partitioned by month**. Old months are dropped as a whole when they pass `retention_days`.
+  * **1-minute** and **1-hour** averages are kept up to date every minute.
+* **Charts:** the database itself reduces each chart to about 1,500 points, using the right table for the range. A 2-year chart reads about 17,000 hourly rows instead of 6 million raw ones.
+* **Server outages:** the app keeps working. Rows are buffered in memory (about 2 days' worth) and written when the server is back.
+  The current state is shown in `GET /api/snapshot` → `history`.
+* **Moving existing data:** to copy an existing SQLite history across, run this once after switching:
+  `.venv/bin/python -m jkbms.migrate_pg`.
+  It is safe to run again.
+* **Protect the config file:** `config.json` now contains a password, so run `chmod 600 config.json`.
+
 ## 6. Update, stop, uninstall
 
 ```bash
@@ -203,6 +228,8 @@ The simulator serves a real captured register dump (serial number and passcodes 
 git clone https://github.com/MarcosLealDev/jk-bms.git && cd jk-bms
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest httpx
 .venv/bin/python -m pytest -q                       # unit tests
+# PostgreSQL tests (create and drop a temporary database):
+JKBMS_TEST_PG='{"host":"db","port":5432,"user":"me"}' PGPASSWORD=… .venv/bin/python -m pytest -q
 JKBMS_SIMULATE=1 .venv/bin/python -m jkbms.main     # open http://localhost:8080
 .venv/bin/python -m jkbms.passwd                    # set a password to try writes
 ```
@@ -216,6 +243,7 @@ jkbms/bus.py         Modbus RTU via minimalmodbus (block reads, frame gap, retri
 jkbms/poller.py      polling loop, snapshot, verified writes
 jkbms/charge_limit.py SOC window that drives the charge switch
 jkbms/history.py     SQLite history and event log
+jkbms/history_pg.py  PostgreSQL history (monthly partitions, 1 min / 1 h rollups)
 jkbms/api.py         REST + WebSocket (FastAPI)
 web/                 single-page UI (vanilla JS, uPlot)
 deploy/              install.sh, systemd unit, deploy.sh

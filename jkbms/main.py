@@ -35,7 +35,11 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         h = cfg["history"]
-        app.state.history = History(h["db"], h["sample_interval"], h["raw_days"], h["minute_days"])
+        if h.get("backend") == "postgres":
+            from .history_pg import PgHistory
+            app.state.history = PgHistory(h["postgres"], h["sample_interval"], h["retention_days"])
+        else:
+            app.state.history = History(h["db"], h["sample_interval"], h["raw_days"], h["minute_days"])
         app.state.poller = Poller(make_bus(cfg), cfg, app.state.history)
         app.state.auth = Auth(cfg["auth"]["file"], cfg["auth"]["session_hours"])
         app.state.poller.charge_limit = ChargeLimit(cfg["charge_limit"]["file"])
