@@ -7,3 +7,4 @@ config.json
 *.tmp
 # phone screenshots used as design reference (not redistributed)
 IMG_*
+.env

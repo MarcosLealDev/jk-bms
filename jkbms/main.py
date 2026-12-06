@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from .api import mount
+from .api import mount_api, mount_ui
 from .auth import Auth
 from .charge_limit import ChargeLimit
 from .config import ROOT, load_config
@@ -106,8 +106,10 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             resp.headers["Cache-Control"] = "no-cache"   # revalidate (ETag) so UI updates show up
         return resp
 
-    mount(app, WEB)
-    app.mount("/static", StaticFiles(directory=WEB), name="static")
+    mount_api(app)
+    if cfg["http"].get("serve_ui", True):
+        mount_ui(app, WEB)
+        app.mount("/static", StaticFiles(directory=WEB), name="static")
     return app
 
 
@@ -137,7 +139,9 @@ def main() -> None:
         return
     import uvicorn
     uvicorn.run(create_app(cfg), host=cfg["http"]["host"], port=cfg["http"]["port"], log_level="info",
-                access_log=bool(cfg["http"].get("access_log", False)))
+                access_log=bool(cfg["http"].get("access_log", False)),
+                # behind the frontend proxy: real client IP (login rate limit, events) and https scheme
+                proxy_headers=True, forwarded_allow_ips=cfg["http"].get("forwarded_allow_ips", "127.0.0.1"))
 
 
 if __name__ == "__main__":

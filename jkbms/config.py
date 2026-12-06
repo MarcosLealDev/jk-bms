@@ -38,7 +38,12 @@ DEFAULTS = {
         "info_interval": 60.0,
         "backoff_max": 30.0,        # seconds between retries when the port is unavailable
     },
-    "http": {"host": "0.0.0.0", "port": 8080, "access_log": False},   # access_log: one line per request
+    "http": {
+        "host": "0.0.0.0", "port": 8080,
+        "access_log": False,                # one line per request
+        "serve_ui": True,                   # False: API only (pages served by the separate frontend)
+        "forwarded_allow_ips": "127.0.0.1",  # proxies trusted for X-Forwarded-For/Proto ("*" in Docker)
+    },
     "history": {
         "db": str(ROOT / "data" / "history.sqlite3"),
         "sample_interval": 10,      # seconds
@@ -77,6 +82,7 @@ def load_config(path: str | None = None) -> dict:
             cfg = _merge(DEFAULTS, json.load(fh))
     if os.environ.get("JKBMS_SIMULATE"):
         cfg = _merge(cfg, {"simulate": True})
+    cfg = _merge(cfg, env_overrides(os.environ))
     if cfg.get("mode") not in MODES:
         raise ValueError(f"config: mode must be one of {', '.join(MODES)} (got {cfg.get('mode')!r})")
     if cfg["mode"] != "all" and cfg["history"].get("backend") != "postgres":
@@ -85,3 +91,60 @@ def load_config(path: str | None = None) -> dict:
 
 
 MODES = ("all", "collector", "web")
+
+
+def _bool(v: str) -> bool:
+    return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def env_overrides(env) -> dict:
+    """Settings from environment variables (Docker). They win over config.json.
+
+    JKBMS_MODE                 all | collector | web
+    JKBMS_DATA_DIR             folder for auth.json, charge_limit.json and the SQLite history
+    JKBMS_SERIAL_PORT          serial device (collector)
+    JKBMS_HTTP_PORT            web/API port
+    JKBMS_SERVE_UI             0 = API only
+    JKBMS_FORWARDED_ALLOW_IPS  proxies trusted for X-Forwarded-* headers
+    JKBMS_PG_HOST, JKBMS_PG_PORT, JKBMS_PG_USER, JKBMS_PG_DBNAME, JKBMS_PG_SSLMODE,
+    JKBMS_PG_PASSWORD or JKBMS_PG_PASSWORD_FILE (Docker secret)
+                               PostgreSQL; setting any of them selects the postgres backend
+    JKBMS_TIMESCALEDB          auto | off
+    """
+    out: dict = {}
+    if env.get("JKBMS_MODE"):
+        out["mode"] = env["JKBMS_MODE"].strip()
+    if env.get("JKBMS_DATA_DIR"):
+        d = Path(env["JKBMS_DATA_DIR"])
+        out["auth"] = {"file": str(d / "auth.json")}
+        out["charge_limit"] = {"file": str(d / "charge_limit.json")}
+        out["history"] = {"db": str(d / "history.sqlite3")}
+    if env.get("JKBMS_SERIAL_PORT"):
+        out["serial"] = {"port": env["JKBMS_SERIAL_PORT"]}
+    http: dict = {}
+    if env.get("JKBMS_HTTP_PORT"):
+        http["port"] = int(env["JKBMS_HTTP_PORT"])
+    if env.get("JKBMS_SERVE_UI"):
+        http["serve_ui"] = _bool(env["JKBMS_SERVE_UI"])
+    if env.get("JKBMS_FORWARDED_ALLOW_IPS"):
+        http["forwarded_allow_ips"] = env["JKBMS_FORWARDED_ALLOW_IPS"]
+    if http:
+        out["http"] = http
+    pg: dict = {}
+    for key in ("host", "user", "dbname", "sslmode"):
+        if env.get(f"JKBMS_PG_{key.upper()}"):
+            pg[key] = env[f"JKBMS_PG_{key.upper()}"]
+    if env.get("JKBMS_PG_PORT"):
+        pg["port"] = int(env["JKBMS_PG_PORT"])
+    if env.get("JKBMS_PG_PASSWORD_FILE"):
+        pg["password"] = Path(env["JKBMS_PG_PASSWORD_FILE"]).read_text().strip()
+    elif env.get("JKBMS_PG_PASSWORD"):
+        pg["password"] = env["JKBMS_PG_PASSWORD"]
+    hist: dict = out.get("history", {})
+    if pg:
+        hist.update(backend="postgres", postgres=pg)
+    if env.get("JKBMS_TIMESCALEDB"):
+        hist["timescaledb"] = env["JKBMS_TIMESCALEDB"]
+    if hist:
+        out["history"] = hist
+    return out

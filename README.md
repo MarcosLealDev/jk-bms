@@ -177,47 +177,82 @@ If the [TimescaleDB](https://github.com/timescale/timescaledb) extension is inst
 Enable the extension once as a superuser in the app's database: `CREATE EXTENSION timescaledb;`.
 For example, with the `timescale/timescaledb-ha:pg18` Docker image.
 
-### Optional: web pages on another computer
+### Optional: Pi, database, backend and frontend as separate parts
 
-With the PostgreSQL backend, the Pi can just collect, and a different computer can serve the web pages.
-Both use the same database, and nothing connects to the Pi directly.
+With the PostgreSQL backend, the app can run as four parts. The Pi only collects, the database is shared, and a backend API and a frontend run on another computer, in Docker.
+Nothing connects to the Pi directly. Everything goes through the database.
 
 ```
- JK-BMS ─RS485─ Raspberry Pi ──────► PostgreSQL (NAS) ◄────── web server ◄── browsers
-                mode "collector"      history, events,         mode "web"
-                (no web server)       live snapshot, commands  (pages, login)
+                                                       ┌──────── server computer (docker compose) ────────┐
+ JK-BMS ─RS485─ Raspberry Pi ──► PostgreSQL (NAS) ◄────┤ backend  (API: /api/*, /ws)  ◄── frontend (nginx) ├──◄ browsers
+                collector        shared with other     │ jk-bms image, mode "web"        pages + proxy     │    other software
+                (no HTTP)        software              └───────────────────────────────────────────────────┘    (/api/...)
 ```
 
-| `mode` | Where | What it does |
+| Part | Runs | What it does |
 |---|---|---|
-| `all` (default) | Pi | Polls the BMS **and** serves the pages, as before. With PostgreSQL it also publishes live data, so a web server can run alongside. |
-| `collector` | Pi | Polls the BMS, stores everything in PostgreSQL and runs the commands the web server queues. **No HTTP port.** |
-| `web` | any Linux box | Serves the pages and API from the database. Needs no serial port and no BMS. |
+| **1. Collector** | Raspberry Pi: `"mode": "collector"` (systemd, or `deploy/pi/docker-compose.yml`) | Polls the BMS, stores history, events and logs, publishes the live snapshot, runs the commands the backend queues, and runs the charge limit. **No HTTP port.** |
+| **2. Database** | your existing PostgreSQL/TimescaleDB | All data lives in its own database, `jk_bms`. Other software can share the server. |
+| **3. Backend** | `backend` container (image `jk-bms`, `JKBMS_MODE=web`, API only) | JSON API and live WebSocket, read from the database. Login and password live here. It never creates or changes tables. |
+| **4. Frontend** | `frontend` container (nginx) | Serves the web pages and forwards `/api` and `/ws` to the backend. The browser sees one address, so no CORS setup is needed and the login cookie works. |
+
+Mode `all` (the default) is the original single-machine setup: the Pi polls and serves the pages. With PostgreSQL it also publishes live data, so you can switch over gradually.
 
 How it works:
 
-* **Live values:** each poll, the collector writes the full snapshot (every value, cells, alarms, charge-limit state) to `jkbms_live` and sends `NOTIFY jkbms_live`. The web server pushes it to browsers within about a second.
-* **Settings, controls, charge limit, raw reads:** the web server adds a row to `jkbms_commands`. The Pi picks it up at once (`LISTEN`), runs it with the same checks and read-back as before, and writes the result into the row. A write takes about 0.2 s.
-* **Stale commands never run:** a command the Pi has not started within `link.command_timeout` seconds (20 by default) is cancelled by the web server, or expired by the Pi. A change made while the Pi was offline cannot fire hours later.
-* **Pi offline:** after `link.stale_after` seconds (15) without a snapshot, the page says "No data from the Raspberry Pi" and keeps showing the last values. Changes are refused until it is back.
-* **The login lives on the web server.** Run `set-password.sh` there. The charge limit keeps running on the Pi, with no browser or web server needed.
-* **Logs:** the web server's log lines go to the same `app_log` table, prefixed `web/`.
+* **Live values:** each poll, the collector writes the full snapshot (every value, cells, alarms, charge-limit state) to `jkbms_live` and sends `NOTIFY jkbms_live`. The backend pushes it to browsers within about a second.
+* **Settings, controls, charge limit, raw reads:** the backend adds a row to `jkbms_commands`. The Pi picks it up at once (`LISTEN`), runs it with the same checks and read-back as before, and writes the result into the row. A write takes about 0.2 s.
+* **Stale commands never run:** a command the Pi has not started within `link.command_timeout` seconds (20 by default) is cancelled by the backend, or expired by the Pi. A change made while the Pi was offline cannot fire hours later.
+* **Pi offline:** after `link.stale_after` seconds (15) without a snapshot, the page says "No data from the Raspberry Pi" and keeps showing the last values. Changes are refused (HTTP 503) until it is back.
+* **Logs:** the backend's log lines go to the same `app_log` table, prefixed `web/`.
+* **Health:** `GET /api/health` returns the database state and the age of the newest Pi snapshot. It answers 200 when the database is reachable, else 503. Docker uses it.
 
-Setup (move gradually, so the Pi's own page keeps working until the new server is confirmed):
+#### Setup
+
+Move gradually, so the Pi's own page keeps working until the new server is confirmed.
 
 1. **Pi:** update (`git pull && ./deploy/install.sh`). Leave `mode` at `all` for now. The Pi now also publishes live data and accepts commands.
-2. **Web server** (Debian/Ubuntu, Python 3.9+, can reach the NAS on port 5432):
+2. **Server computer** (Docker with Compose v2, can reach the NAS on port 5432):
    ```bash
    git clone https://github.com/MarcosLealDev/jk-bms.git ~/jk-bms && cd ~/jk-bms
-   cp config.web.example.json config.json && chmod 600 config.json   # same postgres block as the Pi
-   ./deploy/install.sh
-   ./set-password.sh
+   cp .env.example .env && chmod 600 .env        # database host, user, password
+   docker compose up -d --build
+   docker compose exec backend python -m jkbms.passwd     # password for settings and controls
    ```
-   Open `http://<web-server>:8080` and check live values, history and a harmless write.
+   Open `http://<server>:8080` (`HTTP_PORT` in `.env`) and check live values, history and a harmless write.
+   To update later: `git pull && docker compose up -d --build`.
 3. **Pi:** set `"mode": "collector"` in `config.json` (see `config.collector.example.json`) and run `./deploy/install.sh` again. Port 8080 on the Pi closes.
 
-**Security:** anyone who can write to `jkbms_commands` can change BMS settings, so treat the database password like the web password.
-To limit the web server to what it needs, give it its own PostgreSQL role (run as the owner, in `jk_bms`):
+The Pi can also run the collector in Docker (`deploy/pi/docker-compose.yml`, 64-bit OS). The systemd install is the recommended way: it is lighter, it keeps the journal in RAM, and it needs no Docker daemon on the Pi.
+
+Without Docker, the backend can also run from a checkout: `config.web.example.json` → `config.json`, then `./deploy/install.sh`. It then serves the pages itself (`http.serve_ui`, on by default).
+
+#### Using the API from other software
+
+Everything the pages use is available at `http://<server>:8080/api/...`. To publish the backend port directly as well, uncomment `ports` under `backend` in `docker-compose.yml`. Reading needs no login. See [API](#api).
+
+* `GET /api/snapshot`: all current values.
+* `GET /api/history?start=…&end=…&metrics=BatVol,SOCStateOfcharge`: charts.
+* `GET /api/events`: event log.
+* `ws://<server>:8080/ws`: live stream, one snapshot per second.
+
+#### Environment variables (Docker)
+
+These override `config.json`:
+
+* `JKBMS_MODE`
+* `JKBMS_PG_HOST`, `JKBMS_PG_PORT`, `JKBMS_PG_USER`, `JKBMS_PG_DBNAME`, `JKBMS_PG_SSLMODE`
+* `JKBMS_PG_PASSWORD`, or `JKBMS_PG_PASSWORD_FILE` (Docker secrets)
+* `JKBMS_DATA_DIR`, `JKBMS_SERIAL_PORT`, `JKBMS_HTTP_PORT`, `JKBMS_SERVE_UI`, `JKBMS_FORWARDED_ALLOW_IPS`, `JKBMS_TIMESCALEDB`
+
+The full list is in `jkbms/config.py`.
+
+#### Security (shared database)
+
+Anyone who can write to `jkbms_commands` can change BMS settings, so treat the database password like the web password. Use two roles:
+
+* **Owner role (the Pi):** creates and maintains the tables.
+* **`jkbms_web` (the backend):** only what it needs. Run this as the owner, in `jk_bms`, after the collector has started once:
 
 ```sql
 CREATE ROLE jkbms_web LOGIN PASSWORD '…';
@@ -227,7 +262,7 @@ GRANT UPDATE (status, finished, error, http_status) ON jkbms_commands TO jkbms_w
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO jkbms_web;
 ```
 
-Without a role like this, both machines can use the same user.
+The frontend serves plain HTTP. For access from outside your LAN, put it behind HTTPS (a reverse proxy, or `tailscale serve`). The backend trusts `X-Forwarded-*` headers only from the frontend container.
 
 ## 6. Update, stop, uninstall
 
@@ -337,6 +372,8 @@ deploy/              install.sh, systemd unit, deploy.sh
 | GET | `/api/registers` — register metadata | — |
 | GET | `/api/history?start&end&metrics&cells`, `/api/history.csv` | — |
 | GET | `/api/events` | — |
+| GET | `/api/logs?limit&level` — service log (PostgreSQL backend) | — |
+| GET | `/api/health` — database and Pi link state (200 / 503) | — |
 | GET | `/api/raw?address&count` | — |
 | GET | `/api/auth` · POST `/api/login` `{"password"}` · POST `/api/logout` | — |
 | PUT | `/api/settings/{tag}` `{"value", "confirm"?}` | login |

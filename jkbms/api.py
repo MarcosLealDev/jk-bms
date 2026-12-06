@@ -89,6 +89,21 @@ def build_router(app: FastAPI) -> APIRouter:
     async def snapshot():
         return bms().snapshot or bms().build_snapshot()
 
+    @r.get("/health")
+    async def health(response: Response):
+        """For Docker/monitoring: 200 when the history database is usable, else 503."""
+        h = history()
+        db = h.status() if hasattr(h, "status") else {"backend": "sqlite", "ok": True}
+        snap = bms().snapshot or {}
+        comms = snap.get("comms") or {}
+        out = {"ok": bool(db.get("ok")), "mode": app.state.cfg.get("mode", "all"), "database": db,
+               "bms": {"ok": bool(comms.get("ok")), "linked": comms.get("linked", bool(snap)),
+                       "error": comms.get("error"),
+                       "age": round(time.time() - snap["ts"], 1) if snap.get("ts") else None}}
+        if not out["ok"]:
+            response.status_code = 503
+        return out
+
     @r.get("/registers")
     async def registers():
         return {"areas": {k: {"base": a.base, "size": a.size, "readable": a.readable} for k, a in AREAS.items()},
@@ -177,7 +192,8 @@ def build_router(app: FastAPI) -> APIRouter:
     return r
 
 
-def mount(app: FastAPI, web_dir) -> None:
+def mount_api(app: FastAPI) -> None:
+    """JSON API under /api and the live WebSocket at /ws."""
     app.include_router(build_router(app))
 
     @app.websocket("/ws")
@@ -196,6 +212,14 @@ def mount(app: FastAPI, web_dir) -> None:
         finally:
             p.unsubscribe(q)
 
+
+def mount_ui(app: FastAPI, web_dir) -> None:
+    """The web pages (skipped with http.serve_ui = false, when a separate frontend serves them)."""
     @app.get("/")
     async def index():
         return FileResponse(web_dir / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+def mount(app: FastAPI, web_dir) -> None:
+    mount_api(app)
+    mount_ui(app, web_dir)

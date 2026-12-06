@@ -1,0 +1,34 @@
+# OPTIONAL: run the collector on the Raspberry Pi in Docker instead of the systemd service
+# (deploy/install.sh with "mode": "collector" is the recommended, tested way).
+# Needs a 64-bit OS (linux/arm64). Stop the systemd service first: sudo systemctl disable --now jk-bms
+# From the repository root on the Pi:
+#   cp .env.example .env    # owner/collector database role, not the restricted web role
+#   docker compose -f deploy/pi/docker-compose.yml --env-file .env up -d --build
+name: jk-bms-collector
+
+services:
+  collector:
+    build: ../..
+    image: jk-bms:latest
+    hostname: jk-bms-collector
+    restart: unless-stopped
+    environment:
+      JKBMS_MODE: collector
+      JKBMS_SERIAL_PORT: /dev/ttyBMS
+      JKBMS_PG_HOST: ${JKBMS_PG_HOST:?set JKBMS_PG_HOST in .env}
+      JKBMS_PG_PORT: ${JKBMS_PG_PORT:-5432}
+      JKBMS_PG_USER: ${JKBMS_PG_USER:?set JKBMS_PG_USER in .env}
+      JKBMS_PG_PASSWORD: ${JKBMS_PG_PASSWORD:?set JKBMS_PG_PASSWORD in .env}
+      JKBMS_PG_DBNAME: ${JKBMS_PG_DBNAME:-jk_bms}
+    devices:
+      # a stable /dev/serial/by-id/... path is better if there are several USB adapters
+      - "${BMS_SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyBMS"
+    volumes:
+      - collector-data:/data              # charge_limit.json
+    stop_grace_period: 20s                # flush buffered rows to the database on stop
+    logging:
+      driver: local                       # the service log is stored in PostgreSQL (app_log)
+      options: {max-size: "5m", max-file: "2"}
+
+volumes:
+  collector-data:

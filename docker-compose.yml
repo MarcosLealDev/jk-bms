@@ -1,0 +1,50 @@
+# Backend API + frontend on one computer. The database is external (shared PostgreSQL on the NAS)
+# and the Raspberry Pi runs the collector. Setup:
+#   cp .env.example .env    # fill in the database settings
+#   docker compose up -d --build
+#   docker compose exec backend python -m jkbms.passwd     # password for settings/controls
+# Then open http://<this-computer>:${HTTP_PORT:-8080}
+name: jk-bms
+
+services:
+  backend:
+    build: .
+    image: jk-bms:latest
+    hostname: jk-bms-backend              # shown as the source of commands in the Pi's log
+    restart: unless-stopped
+    environment:
+      JKBMS_MODE: web
+      JKBMS_SERVE_UI: "0"                 # pages come from the frontend container
+      JKBMS_PG_HOST: ${JKBMS_PG_HOST:?set JKBMS_PG_HOST in .env}
+      JKBMS_PG_PORT: ${JKBMS_PG_PORT:-5432}
+      JKBMS_PG_USER: ${JKBMS_PG_USER:?set JKBMS_PG_USER in .env}
+      JKBMS_PG_PASSWORD: ${JKBMS_PG_PASSWORD:?set JKBMS_PG_PASSWORD in .env}
+      JKBMS_PG_DBNAME: ${JKBMS_PG_DBNAME:-jk_bms}
+    volumes:
+      - backend-data:/data                # auth.json (web password)
+    # Uncomment to reach the API directly as well (it is always available through the frontend at /api):
+    # ports:
+    #   - "${API_PORT:-8081}:8080"
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: jk-bms-frontend:latest
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8080
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
+
+volumes:
+  backend-data:
