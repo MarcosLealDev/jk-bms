@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Installs or updates the JK-BMS web monitor on this machine (Raspberry Pi / Debian).
+# Installs or updates the JK-BMS web monitor on this machine (Raspberry Pi / Debian / Ubuntu).
+# The same script sets up every role; config.json "mode" decides what runs:
+#   all (default) = Pi polls and serves pages, collector = Pi without pages, web = pages only.
 # Run from the project folder:  ./deploy/install.sh
 # Creates .venv, writes config.json if missing, installs and (re)starts the
 # jk-bms systemd service. Safe to run again after every update.
@@ -29,8 +31,11 @@ if [ ! -f config.json ]; then
   cp config.example.json config.json
 fi
 mkdir -p data
+MODE=$(.venv/bin/python -c 'from jkbms.config import load_config; print(load_config()["mode"])') \
+  || { echo "config.json is not valid (see the error above)"; exit 1; }
+echo "==> Mode: $MODE"
 
-if ! id -nG "$APP_USER" | grep -qw dialout; then
+if [ "$MODE" != "web" ] && ! id -nG "$APP_USER" | grep -qw dialout; then
   echo "==> Adding $APP_USER to the dialout group (serial port access)"
   sudo usermod -aG dialout "$APP_USER"
 fi
@@ -59,6 +64,11 @@ sudo systemctl restart jk-bms.service
 sleep 3
 systemctl --no-pager --lines=5 status jk-bms.service || true
 
+if [ "$MODE" = "collector" ]; then
+  echo
+  echo "==> Collector running: data goes to PostgreSQL. Open the web pages on the server in \"web\" mode."
+  exit 0
+fi
 PORT=$(.venv/bin/python -c 'from jkbms.config import load_config; print(load_config()["http"]["port"])')
 echo
 echo "==> Open http://$(hostname).local:$PORT  or  http://$(hostname -I | awk '{print $1}'):$PORT"

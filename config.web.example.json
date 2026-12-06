@@ -1,0 +1,8 @@
+{
+  "mode": "web",
+  "http": {"host": "0.0.0.0", "port": 8080},
+  "history": {
+    "backend": "postgres",
+    "postgres": {"host": "NAS-IP-OR-NAME", "port": 5432, "user": "jkbms", "password": "CHANGE-ME", "dbname": "jk_bms"}
+  }
+}

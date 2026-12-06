@@ -1,0 +1,8 @@
+{
+  "mode": "collector",
+  "serial": {"port": "/dev/ttyUSB0", "baudrate": 115200, "unit": 1},
+  "history": {
+    "backend": "postgres",
+    "postgres": {"host": "NAS-IP-OR-NAME", "port": 5432, "user": "jkbms", "password": "CHANGE-ME", "dbname": "jk_bms"}
+  }
+}

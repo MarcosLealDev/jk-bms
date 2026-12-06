@@ -12,22 +12,23 @@ LOGGERS = ("", "uvicorn")          # uvicorn.error propagates to uvicorn (which 
 
 
 class DbLogHandler(logging.Handler):
-    def __init__(self, history, level: int = logging.INFO):
+    def __init__(self, history, level: int = logging.INFO, prefix: str = ""):
         super().__init__(level)
         self.history = history
+        self.prefix = prefix        # e.g. "web/" so the web server's lines stand apart from the Pi's
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = record.getMessage()
             if record.exc_info:
                 msg += "\n" + logging.Formatter().formatException(record.exc_info)
-            self.history.log_record(record.created, record.levelname, record.name, msg[:4000])
+            self.history.log_record(record.created, record.levelname, self.prefix + record.name, msg[:4000])
         except Exception:  # noqa: BLE001 - never let logging break the app
             self.handleError(record)
 
 
-def attach(history, level: int = logging.INFO) -> DbLogHandler:
-    h = DbLogHandler(history, level)
+def attach(history, level: int = logging.INFO, prefix: str = "") -> DbLogHandler:
+    h = DbLogHandler(history, level, prefix)
     for name in LOGGERS:
         logging.getLogger(name).addHandler(h)
     return h

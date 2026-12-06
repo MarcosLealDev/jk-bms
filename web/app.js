@@ -122,7 +122,7 @@ function renderAuth() {
 function loginModal() {
   if (!AUTH.configured) {
     modal({ title: "No password set", okText: "OK",
-      html: `<p>Settings and controls stay locked until a password is set. On the Raspberry Pi run:</p><pre class="mono" style="white-space:pre-wrap">${esc(PASSWD_CMD)}</pre>` });
+      html: `<p>Settings and controls stay locked until a password is set. On the server that hosts this page run:</p><pre class="mono" style="white-space:pre-wrap">${esc(PASSWD_CMD)}</pre>` });
     return Promise.resolve(false);
   }
   return new Promise((resolve) => {
@@ -879,8 +879,9 @@ function updateHeader() {
   const n = (d.alarms || []).length;
   $("#alarmBadge").hidden = !n; $("#alarmBadge").textContent = n;
   const banner = $("#banner");
-  if (!c.ok) { banner.hidden = false; banner.textContent = `No communication with the BMS: ${c.error || "connecting…"} — showing last known values.`; }
-  else if (!wsOk) { banner.hidden = false; banner.textContent = "Connection to the Raspberry Pi lost, reconnecting…"; }
+  if (c.linked === false) { banner.hidden = false; banner.textContent = `${c.error || "No data from the Raspberry Pi"} — showing last known values.`; }
+  else if (!c.ok) { banner.hidden = false; banner.textContent = `No communication with the BMS: ${c.error || "connecting…"} — showing last known values.`; }
+  else if (!wsOk) { banner.hidden = false; banner.textContent = "Connection to the server lost, reconnecting…"; }
   else banner.hidden = true;
 }
 
@@ -900,7 +901,7 @@ function connect() {
   ws.onmessage = (e) => onSnapshot(JSON.parse(e.data));
   ws.onclose = () => {
     wsOk = false;
-    if (snap) updateHeader(); else { const b = $("#banner"); b.hidden = false; b.textContent = "Connecting to the Raspberry Pi…"; }
+    if (snap) updateHeader(); else { const b = $("#banner"); b.hidden = false; b.textContent = "Connecting to the server…"; }
     setTimeout(connect, wsDelay); wsDelay = Math.min(wsDelay * 2, 15000);
   };
 }

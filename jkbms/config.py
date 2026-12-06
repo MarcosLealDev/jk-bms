@@ -10,6 +10,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULTS = {
+    # "all":       one machine polls the BMS and serves the web pages (default)
+    # "collector": Raspberry Pi: poll the BMS, store everything in PostgreSQL, run commands
+    #              queued by the web server. No web server. Needs history.backend = "postgres".
+    # "web":       another computer: serve the web pages from the PostgreSQL database; settings
+    #              and controls are queued for the collector. No serial port.
+    "mode": "all",
+    "link": {
+        "enabled": True,            # all/collector + postgres: publish live data and run commands
+        "command_timeout": 20.0,    # s: a command not picked up by the Pi in time is never run
+        "stale_after": 15.0,        # s without a new snapshot before the web page shows "link down"
+    },
     "serial": {
         "port": "/dev/ttyUSB0",
         "baudrate": 115200,
@@ -66,4 +77,11 @@ def load_config(path: str | None = None) -> dict:
             cfg = _merge(DEFAULTS, json.load(fh))
     if os.environ.get("JKBMS_SIMULATE"):
         cfg = _merge(cfg, {"simulate": True})
+    if cfg.get("mode") not in MODES:
+        raise ValueError(f"config: mode must be one of {', '.join(MODES)} (got {cfg.get('mode')!r})")
+    if cfg["mode"] != "all" and cfg["history"].get("backend") != "postgres":
+        raise ValueError(f'config: mode "{cfg["mode"]}" needs history.backend = "postgres"')
     return cfg
+
+
+MODES = ("all", "collector", "web")

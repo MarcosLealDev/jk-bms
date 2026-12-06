@@ -107,8 +107,11 @@ def _month(dt: datetime, add: int = 0) -> datetime:
 
 class PgHistory:
     def __init__(self, pg: dict, sample_interval: int = 10, retention_days: int = 730,
-                 buffer_rows: int = 20000, timescaledb: str = "auto"):
+                 buffer_rows: int = 20000, timescaledb: str = "auto", manage: bool = True):
         self.pg = pg
+        # manage=False (web server in "web" mode): use the tables the collector created,
+        # never create, convert or prune anything.
+        self.manage = manage
         self.use_ts = str(timescaledb).lower() not in ("off", "false", "no", "0")
         self.ts = False                     # True once the TimescaleDB layout is active
         self.ncells = 0                     # cells seen in live data (limits per-cell queries)
@@ -125,7 +128,7 @@ class PgHistory:
         self.error: Optional[str] = None
         self.dropped = 0
         try:
-            if ensure_database(pg):
+            if manage and ensure_database(pg):
                 log.info("created PostgreSQL database %s", pg["dbname"])
         except Exception as e:  # noqa: BLE001 - keep running; the writer retries
             log.warning("PostgreSQL: cannot check/create database: %s", e)
@@ -292,7 +295,12 @@ class PgHistory:
                     continue
                 try:
                     conn = psycopg.connect(**_conninfo(self.pg), autocommit=True)
-                    if self.use_ts and has_timescaledb(conn):
+                    if not self.manage:
+                        lay = layout(conn)
+                        if lay == "none":
+                            raise RuntimeError("history tables not created yet: start the collector first")
+                        self.ts = lay == "timescaledb"
+                    elif self.use_ts and has_timescaledb(conn):
                         setup_timescaledb(conn, self.retention_days)
                         self.ts = True
                     elif layout(conn) == "timescaledb":
@@ -301,7 +309,8 @@ class PgHistory:
                     else:
                         conn.execute(SCHEMA)
                         self.ts = False
-                    self._maintain(conn)
+                    if self.manage:
+                        self._maintain(conn)
                     last_maint = now
                     if not self.ok:
                         log.info("PostgreSQL history connected (%s)", self.pg.get("host"))
@@ -315,7 +324,7 @@ class PgHistory:
                 if self._dirty_since is not None and now - last_rollup >= ROLLUP_EVERY:
                     self._rollup(conn)
                     last_rollup = now
-                if now - last_maint >= MAINT_EVERY:
+                if self.manage and now - last_maint >= MAINT_EVERY:
                     self._maintain(conn)
                     last_maint = now
             except Exception as e:  # noqa: BLE001

@@ -25,8 +25,33 @@ def rtc_now() -> int:
 TEMP_ABSENT = -100.0   # JK reports -200.0 °C for a sensor that is not fitted
 
 
+# Device-info bytes that hold the BMS serial number and passcodes (Bluetooth
+# device / setup passcodes). Hidden from /api/raw unless logged in.
+# Absolute Modbus addresses, end exclusive.
+SECRET_RANGES = ((0x1428, 0x1438),   # serial number (device name slot)
+                 (0x1438, 0x1448),   # device passcode
+                 (0x1450, 0x145C),   # serial number
+                 (0x145C, 0x1460),   # passcode (after the serial number)
+                 (0x1470, 0x1480))   # setup passcode
+
+
+def mask_secrets(address: int, words: list) -> tuple:
+    """Replace words that overlap a passcode with None; return (words, masked indexes)."""
+    out, masked = list(words), []
+    for k in range(len(out)):
+        a = address + 2 * k                       # word k covers bytes a, a+1
+        if any(lo <= a + 1 and a < hi for lo, hi in SECRET_RANGES):
+            out[k] = None
+            masked.append(k)
+    return out, masked
+
+
 class WriteError(Exception):
-    pass
+    """A BMS operation failed; `status` is the HTTP status the API answers with."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
 
 
 class Poller:
@@ -44,6 +69,7 @@ class Poller:
         self._prev_alarms: Optional[dict[str, int]] = None
         self._force: set[str] = set()
         self.charge_limit: Optional[ChargeLimit] = None
+        self.listeners: list = []          # callables(snapshot), e.g. the database live link
 
     # ------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -170,6 +196,11 @@ class Poller:
                 except asyncio.QueueEmpty:
                     pass
             q.put_nowait(self.snapshot)
+        for fn in self.listeners:
+            try:
+                fn(self.snapshot)
+            except Exception as e:  # noqa: BLE001 - a listener must never stop polling
+                log.warning("snapshot listener failed: %s", e)
 
     def _check_alarms(self, v: dict[str, Any]) -> None:
         cur = {f.tag: int(v.get(f.tag) or 0) for f in FIELDS if f.container == "Alarms"}
@@ -185,6 +216,46 @@ class Poller:
             self.history.event(kind, tag, message)
 
     # ---------------------------------------------------------- charge limit
+    def charge_limit_status(self) -> Optional[dict]:
+        return self.charge_limit.status() if self.charge_limit else None
+
+    async def set_charge_limit(self, enabled: bool, start_soc: int, stop_soc: int,
+                               charge_on: bool = True) -> dict:
+        """Save new charge-limit settings and act on them right away."""
+        cl = self.charge_limit
+        if cl is None:
+            raise WriteError("Charge limit is not available")
+        was_enabled = cl.cfg.enabled
+        try:
+            cl.update(enabled=enabled, start_soc=start_soc, stop_soc=stop_soc,
+                      charge_on=charge_on, soc=self.values().get("SOCStateOfcharge"))
+        except ValueError as e:
+            raise WriteError(str(e)) from None
+        state = "enabled" if enabled else "disabled"
+        self._event("charge_limit", None, f"Charge limit {state}: start {start_soc}% / stop {stop_soc}%, "
+                                          f"charge {'ON' if charge_on else 'OFF'}")
+        try:
+            if enabled:
+                await self.apply_charge_limit()
+            elif was_enabled:
+                # back to manual: leave the charge switch where the user wanted it
+                await self.write("BatChargeEN", 1 if charge_on else 0)
+        except WriteError as e:
+            raise WriteError(f"Saved, but switching charge failed: {e}") from None
+        self._publish(record=False)
+        return cl.status()
+
+    async def read_raw(self, address: int, count: int, unmask: bool = False) -> dict:
+        """Read registers directly; passcode words are masked unless `unmask` (logged in)."""
+        try:
+            words = await asyncio.to_thread(self.bus.read_words, address, count)
+        except Exception as e:  # noqa: BLE001
+            raise WriteError(str(e), status=502) from None
+        masked: list = []
+        if not unmask:
+            words, masked = mask_secrets(address, words)
+        return {"address": address, "words": words, "masked": masked}
+
     async def apply_charge_limit(self) -> None:
         """Drive BatChargeEN from SOC according to the charge limit (if enabled)."""
         cl = self.charge_limit

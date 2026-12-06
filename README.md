@@ -177,6 +177,58 @@ If the [TimescaleDB](https://github.com/timescale/timescaledb) extension is inst
 Enable the extension once as a superuser in the app's database: `CREATE EXTENSION timescaledb;`.
 For example, with the `timescale/timescaledb-ha:pg18` Docker image.
 
+### Optional: web pages on another computer
+
+With the PostgreSQL backend, the Pi can just collect, and a different computer can serve the web pages.
+Both use the same database, and nothing connects to the Pi directly.
+
+```
+ JK-BMS ─RS485─ Raspberry Pi ──────► PostgreSQL (NAS) ◄────── web server ◄── browsers
+                mode "collector"      history, events,         mode "web"
+                (no web server)       live snapshot, commands  (pages, login)
+```
+
+| `mode` | Where | What it does |
+|---|---|---|
+| `all` (default) | Pi | Polls the BMS **and** serves the pages, as before. With PostgreSQL it also publishes live data, so a web server can run alongside. |
+| `collector` | Pi | Polls the BMS, stores everything in PostgreSQL and runs the commands the web server queues. **No HTTP port.** |
+| `web` | any Linux box | Serves the pages and API from the database. Needs no serial port and no BMS. |
+
+How it works:
+
+* **Live values:** each poll, the collector writes the full snapshot (every value, cells, alarms, charge-limit state) to `jkbms_live` and sends `NOTIFY jkbms_live`. The web server pushes it to browsers within about a second.
+* **Settings, controls, charge limit, raw reads:** the web server adds a row to `jkbms_commands`. The Pi picks it up at once (`LISTEN`), runs it with the same checks and read-back as before, and writes the result into the row. A write takes about 0.2 s.
+* **Stale commands never run:** a command the Pi has not started within `link.command_timeout` seconds (20 by default) is cancelled by the web server, or expired by the Pi. A change made while the Pi was offline cannot fire hours later.
+* **Pi offline:** after `link.stale_after` seconds (15) without a snapshot, the page says "No data from the Raspberry Pi" and keeps showing the last values. Changes are refused until it is back.
+* **The login lives on the web server.** Run `set-password.sh` there. The charge limit keeps running on the Pi, with no browser or web server needed.
+* **Logs:** the web server's log lines go to the same `app_log` table, prefixed `web/`.
+
+Setup (move gradually, so the Pi's own page keeps working until the new server is confirmed):
+
+1. **Pi:** update (`git pull && ./deploy/install.sh`). Leave `mode` at `all` for now. The Pi now also publishes live data and accepts commands.
+2. **Web server** (Debian/Ubuntu, Python 3.9+, can reach the NAS on port 5432):
+   ```bash
+   git clone https://github.com/MarcosLealDev/jk-bms.git ~/jk-bms && cd ~/jk-bms
+   cp config.web.example.json config.json && chmod 600 config.json   # same postgres block as the Pi
+   ./deploy/install.sh
+   ./set-password.sh
+   ```
+   Open `http://<web-server>:8080` and check live values, history and a harmless write.
+3. **Pi:** set `"mode": "collector"` in `config.json` (see `config.collector.example.json`) and run `./deploy/install.sh` again. Port 8080 on the Pi closes.
+
+**Security:** anyone who can write to `jkbms_commands` can change BMS settings, so treat the database password like the web password.
+To limit the web server to what it needs, give it its own PostgreSQL role (run as the owner, in `jk_bms`):
+
+```sql
+CREATE ROLE jkbms_web LOGIN PASSWORD '…';
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO jkbms_web;
+GRANT INSERT ON events, app_log, jkbms_commands TO jkbms_web;
+GRANT UPDATE (status, finished, error, http_status) ON jkbms_commands TO jkbms_web;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO jkbms_web;
+```
+
+Without a role like this, both machines can use the same user.
+
 ## 6. Update, stop, uninstall
 
 ```bash
@@ -207,6 +259,7 @@ To deploy from your own computer instead, run `./deploy/deploy.sh user@pi-hostna
 | Red dot / "No communication with the BMS" | Check the wiring and try swapping A and B. Check the slave address (`serial.unit`), and that the adapter is `/dev/ttyUSB0` (`ls /dev/ttyUSB*`). Make sure no other program is using the port (`sudo fuser /dev/ttyUSB0`). |
 | `Permission denied: /dev/ttyUSB0` | Your user is not in `dialout` yet. Log out and back in, or reboot. |
 | Page does not load | Check `systemctl status jk-bms` and `journalctl -u jk-bms -n 50`. The port may be taken; change `http.port`. |
+| "No data from the Raspberry Pi" (web mode) | The collector is not writing to the database. On the Pi, check `systemctl status jk-bms` and `journalctl --namespace=jk-bms -u jk-bms -n 50`; on the NAS, check that PostgreSQL is up. |
 | "Settings are locked" | Run `~/jk-bms/set-password.sh`, then log in. |
 | Forgot the password | Run `~/jk-bms/set-password.sh` again. It replaces the old one and logs everyone out. |
 | `mbpoll` / other tools cannot open the port | The service opens the port exclusively. Run `sudo systemctl stop jk-bms` first. |

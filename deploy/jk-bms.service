@@ -1,6 +1,6 @@
 # Template: deploy/install.sh fills in @USER@, @APP_DIR@ and @LOG_NAMESPACE@.
 [Unit]
-Description=JK-BMS Modbus web monitor
+Description=JK-BMS monitor (mode from config.json: all, collector or web)
 After=network-online.target
 Wants=network-online.target
 

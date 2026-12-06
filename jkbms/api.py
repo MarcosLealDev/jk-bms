@@ -13,8 +13,11 @@ from pydantic import BaseModel
 
 from .auth import COOKIE
 from .history import METRICS
-from .poller import WriteError
+from .poller import WriteError, mask_secrets  # noqa: F401 (mask_secrets re-exported)
 from .registers import AREAS, FIELDS, MAX_READ_WORDS
+
+
+NO_PASSWORD = "No password set on this server. Run: ~/jk-bms/set-password.sh"
 
 
 class WriteBody(BaseModel):
@@ -33,32 +36,12 @@ class ChargeLimitBody(BaseModel):
     charge_on: bool = True
 
 
-# Device-info bytes that hold the BMS serial number and passcodes (Bluetooth
-# device / setup passcodes). Hidden from /api/raw unless logged in.
-# Absolute Modbus addresses, end exclusive.
-SECRET_RANGES = ((0x1428, 0x1438),   # serial number (device name slot)
-                 (0x1438, 0x1448),   # device passcode
-                 (0x1450, 0x145C),   # serial number
-                 (0x145C, 0x1460),   # passcode (after the serial number)
-                 (0x1470, 0x1480))   # setup passcode
-
-
-def mask_secrets(address: int, words: list) -> tuple:
-    """Replace words that overlap a passcode with None; return (words, masked indexes)."""
-    out, masked = list(words), []
-    for k in range(len(out)):
-        a = address + 2 * k                       # word k covers bytes a, a+1
-        if any(lo <= a + 1 and a < hi for lo, hi in SECRET_RANGES):
-            out[k] = None
-            masked.append(k)
-    return out, masked
-
-
 def build_router(app: FastAPI) -> APIRouter:
     r = APIRouter(prefix="/api")
 
-    def poller():
-        return app.state.poller
+    def bms():
+        """The BMS: a local Poller, or RemoteBms when this server is in "web" mode."""
+        return app.state.bms
 
     def history():
         return app.state.history
@@ -69,7 +52,7 @@ def build_router(app: FastAPI) -> APIRouter:
     def require_auth(request: Request) -> None:
         """Every write (settings, switches, commands) goes through this check."""
         if not auth().configured:
-            raise HTTPException(503, "No password set on the Raspberry Pi. Run: ~/jk-bms/set-password.sh")
+            raise HTTPException(503, NO_PASSWORD)
         if auth().token_expiry(request.cookies.get(COOKIE)) is None:
             raise HTTPException(401, "Log in to change settings")
 
@@ -86,7 +69,7 @@ def build_router(app: FastAPI) -> APIRouter:
         if wait:
             raise HTTPException(429, f"Too many failed attempts. Try again in {wait} s.")
         if not auth().configured:
-            raise HTTPException(503, "No password set on the Raspberry Pi. Run: ~/jk-bms/set-password.sh")
+            raise HTTPException(503, NO_PASSWORD)
         ok = await asyncio.to_thread(auth().login, client, body.password)
         if not ok:
             app.state.history.event("auth", None, f"Failed login from {client}")
@@ -104,7 +87,7 @@ def build_router(app: FastAPI) -> APIRouter:
 
     @r.get("/snapshot")
     async def snapshot():
-        return poller().snapshot or poller().build_snapshot()
+        return bms().snapshot or bms().build_snapshot()
 
     @r.get("/registers")
     async def registers():
@@ -113,9 +96,9 @@ def build_router(app: FastAPI) -> APIRouter:
 
     async def _write(tag: str, body: WriteBody):
         try:
-            return await poller().write(tag, body.value, body.confirm)
+            return await bms().write(tag, body.value, body.confirm)
         except WriteError as e:
-            raise HTTPException(status_code=400, detail=str(e)) from None
+            raise HTTPException(status_code=e.status, detail=str(e)) from None
 
     @r.put("/settings/{tag}", dependencies=[Depends(require_auth)])
     async def write_setting(tag: str, body: WriteBody):
@@ -128,34 +111,18 @@ def build_router(app: FastAPI) -> APIRouter:
     # --------------------------------------------------------- charge limit
     @r.get("/charge-limit")
     async def get_charge_limit():
-        return poller().charge_limit.status()
+        return bms().charge_limit_status()
 
     @r.put("/charge-limit", dependencies=[Depends(require_auth)])
     async def put_charge_limit(body: ChargeLimitBody):
-        p = poller()
-        cl = p.charge_limit
-        was_enabled = cl.cfg.enabled
         try:
-            cl.update(enabled=body.enabled, start_soc=body.start_soc, stop_soc=body.stop_soc,
-                      charge_on=body.charge_on, soc=p.values().get("SOCStateOfcharge"))
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from None
-        state = "enabled" if body.enabled else "disabled"
-        p._event("charge_limit", None, f"Charge limit {state}: start {body.start_soc}% / stop {body.stop_soc}%, "
-                                       f"charge {'ON' if body.charge_on else 'OFF'}")
-        try:
-            if body.enabled:
-                await p.apply_charge_limit()
-            elif was_enabled:
-                # back to manual: leave the charge switch where the user wanted it
-                await p.write("BatChargeEN", 1 if body.charge_on else 0)
+            return await bms().set_charge_limit(body.enabled, body.start_soc, body.stop_soc, body.charge_on)
         except WriteError as e:
-            raise HTTPException(400, f"Saved, but switching charge failed: {e}") from None
-        return cl.status()
+            raise HTTPException(e.status, str(e)) from None
 
     @r.post("/refresh")
     async def refresh():
-        poller().refresh("live", "settings", "info")
+        bms().refresh("live", "settings", "info")
         return {"ok": True}
 
     @r.get("/raw")
@@ -163,14 +130,11 @@ def build_router(app: FastAPI) -> APIRouter:
                   count: int = Query(16, ge=1, le=MAX_READ_WORDS)):
         if address % 2:
             raise HTTPException(400, "JK-BMS requires an even start address")
+        logged_in = auth().token_expiry(request.cookies.get(COOKIE)) is not None
         try:
-            words = await asyncio.to_thread(poller().bus.read_words, address, count)
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, str(e)) from None
-        masked = []
-        if auth().token_expiry(request.cookies.get(COOKIE)) is None:
-            words, masked = mask_secrets(address, words)
-        return {"address": address, "words": words, "masked": masked}
+            return await bms().read_raw(address, count, unmask=logged_in)
+        except WriteError as e:
+            raise HTTPException(e.status, str(e)) from None
 
     @r.get("/history")
     async def get_history(start: Optional[float] = None, end: Optional[float] = None,
@@ -219,7 +183,7 @@ def mount(app: FastAPI, web_dir) -> None:
     @app.websocket("/ws")
     async def ws(sock: WebSocket):
         await sock.accept()
-        p = app.state.poller
+        p = app.state.bms
         q = p.subscribe()
         try:
             if p.snapshot:
