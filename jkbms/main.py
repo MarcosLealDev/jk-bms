@@ -16,6 +16,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .api import mount_api, mount_ui
 from .auth import Auth
 from .charge_limit import ChargeLimit
@@ -96,7 +97,7 @@ def create_app(cfg: dict | None = None) -> FastAPI:
             await asyncio.to_thread(link.close)
         close_history(app.state.history, handler)
 
-    app = FastAPI(title="JK-BMS", lifespan=lifespan)
+    app = FastAPI(title="JK-BMS", version=__version__, lifespan=lifespan)
     app.state.cfg = cfg
 
     @app.middleware("http")
@@ -117,8 +118,8 @@ async def run_collector(cfg: dict) -> None:
     """Mode "collector": poll, store and run commands until SIGTERM/SIGINT."""
     history, handler = make_history(cfg)
     poller, link = start_bms(cfg, history)
-    log.info("collector running: %s -> PostgreSQL %s (no web server in this mode)",
-             cfg["serial"]["port"], cfg["history"]["postgres"].get("host"))
+    log.info("jk-bms %s collector running: %s -> PostgreSQL %s (no web server in this mode)",
+             __version__, cfg["serial"]["port"], cfg["history"]["postgres"].get("host"))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):

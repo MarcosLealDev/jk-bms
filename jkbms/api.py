@@ -96,7 +96,8 @@ def build_router(app: FastAPI) -> APIRouter:
         db = h.status() if hasattr(h, "status") else {"backend": "sqlite", "ok": True}
         snap = bms().snapshot or {}
         comms = snap.get("comms") or {}
-        out = {"ok": bool(db.get("ok")), "mode": app.state.cfg.get("mode", "all"), "database": db,
+        out = {"ok": bool(db.get("ok")), "version": app.version, "mode": app.state.cfg.get("mode", "all"),
+               "database": db,
                "bms": {"ok": bool(comms.get("ok")), "linked": comms.get("linked", bool(snap)),
                        "error": comms.get("error"),
                        "age": round(time.time() - snap["ts"], 1) if snap.get("ts") else None}}

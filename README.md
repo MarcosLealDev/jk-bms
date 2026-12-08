@@ -3,14 +3,23 @@
 A self-hosted web app that monitors and configures a **JK-BMS** over **RS485 Modbus RTU**.
 Plug a USB-RS485 adapter into a Raspberry Pi (or any Linux box), run one install script, and open the dashboard from any browser on your network.
 
+It runs in one of two ways:
+
+* **All on the Pi** (default): the Pi reads the BMS and serves the web pages. See [Install](#3-install).
+* **Four parts** (new in 2.0): the Pi only collects data into a shared PostgreSQL database, and a backend API and a frontend run on another computer in Docker. See [Four-part setup](#four-part-setup-pi-database-backend-frontend).
+
+> **Versions.** [**v1.0**](https://github.com/MarcosLealDev/jk-bms/tree/v1.0) is the all-on-the-Pi release, without the four-part setup or Docker.
+> **v2.0** adds the four-part setup. All-on-the-Pi still works as before, so v2.0 is a drop-in update for v1.0 installs.
+
 * **Live status**: pack voltage, current, power, SOC, temperatures and per-cell voltages, updated every second.
 * **Settings**: every writable BMS register, grouped like the JK phone app. Each write is read back to confirm it.
 * **Controls**: charge, discharge, balance and heating switches, clock sync, and calibration.
 * **Charge limit**: keeps SOC between two percentages (for example 30–90 %) by switching charging on and off for you.
-* **History**: charts from 1 hour to 30 days, with CSV export. Data is stored locally in SQLite.
+* **History**: charts from 1 hour to 30 days, with CSV export. Data is stored in SQLite on the Pi, or in PostgreSQL/TimescaleDB for years of history.
 * **Alarms and event log**: protection alarms, every write, login and lost connection.
 * **Password protection**: anyone can view; changing anything needs a login.
 * **Lightweight**: no cloud, no account, no build step. Python with FastAPI on the server, plain JavaScript in the browser.
+* **Four-part option** (2.0): Pi collector, shared database, backend API and frontend, with Docker images and `docker compose`.
 
 > ⚠️ **Disclaimer**: this is an unofficial community project, not affiliated with JK / Jikong.
 > Wrong BMS settings can damage batteries or cause fires. Change protection values only if you understand them.
@@ -25,6 +34,7 @@ Plug a USB-RS485 adapter into a Raspberry Pi (or any Linux box), run one install
 3. [Install](#3-install)
 4. [First use](#4-first-use)
 5. [Configuration](#5-configuration)
+   * [Four-part setup: Pi, database, backend, frontend](#four-part-setup-pi-database-backend-frontend)
 6. [Update, stop, uninstall](#6-update-stop-uninstall)
 7. [Troubleshooting](#7-troubleshooting)
 8. [Pages](#pages)
@@ -177,7 +187,7 @@ If the [TimescaleDB](https://github.com/timescale/timescaledb) extension is inst
 Enable the extension once as a superuser in the app's database: `CREATE EXTENSION timescaledb;`.
 For example, with the `timescale/timescaledb-ha:pg18` Docker image.
 
-### Optional: Pi, database, backend and frontend as separate parts
+### Four-part setup: Pi, database, backend, frontend
 
 With the PostgreSQL backend, the app can run as four parts. The Pi only collects, the database is shared, and a backend API and a frontend run on another computer, in Docker.
 Nothing connects to the Pi directly. Everything goes through the database.
@@ -284,6 +294,10 @@ sudo systemctl disable --now jk-bms
 sudo rm /etc/systemd/system/jk-bms.service && sudo systemctl daemon-reload
 rm -rf ~/jk-bms            # also deletes history and the password file
 ```
+
+To stay on a release, check out its tag instead of following `main`: `git checkout v2.0 && ./deploy/install.sh`. Use `v1.0` for the all-on-the-Pi release without the four-part setup.
+
+Four-part setup (server computer): `cd ~/jk-bms && git pull && docker compose up -d --build`. Status: `docker compose ps` and `curl http://localhost:8080/api/health`. Logs: `docker compose logs -f backend`.
 
 To deploy from your own computer instead, run `./deploy/deploy.sh user@pi-hostname`. It copies your checkout to `~/jk-bms` on the Pi with rsync and runs the installer there.
 
