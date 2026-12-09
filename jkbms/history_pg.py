@@ -43,6 +43,7 @@ from typing import Any, Optional
 import psycopg
 from psycopg import sql as pgsql
 
+from .backups import PG_TABLE as BACKUPS_TABLE
 from .history import MAX_CELLS, METRICS
 
 log = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ CREATE TABLE IF NOT EXISTS jkbms_meta (key text PRIMARY KEY, value text);
 CREATE TABLE IF NOT EXISTS app_log (
     id bigserial PRIMARY KEY, ts timestamptz NOT NULL, level text NOT NULL, logger text, message text);
 CREATE INDEX IF NOT EXISTS app_log_ts ON app_log (ts);
-"""
+""" + BACKUPS_TABLE
 EVENTS_SCHEMA = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS events"):]
 
 

@@ -79,6 +79,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.history, handler = make_history(cfg, manage=not web_only)
+        from .backups import make_backups
+        app.state.backups = make_backups(cfg, app.state.history)
         link = None
         if web_only:
             from .link import RemoteBms
@@ -95,6 +97,8 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         await app.state.bms.stop()
         if link:
             await asyncio.to_thread(link.close)
+        if hasattr(app.state.backups, "close"):
+            app.state.backups.close()
         close_history(app.state.history, handler)
 
     app = FastAPI(title="JK-BMS", version=__version__, lifespan=lifespan)

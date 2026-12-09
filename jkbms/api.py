@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import time
 from typing import Any, Optional
 
@@ -32,6 +33,10 @@ class LoginBody(BaseModel):
 class PasswordBody(BaseModel):
     current: str
     new: str
+
+
+class BackupBody(BaseModel):
+    name: str
 
 
 class ChargeLimitBody(BaseModel):
@@ -166,6 +171,60 @@ def build_router(app: FastAPI) -> APIRouter:
     @r.post("/command/{tag}", dependencies=[Depends(require_auth)])
     async def command(tag: str, body: WriteBody):
         return await _write(tag, body)
+
+    # ------------------------------------------------------ settings backups
+    def backups():
+        return app.state.backups
+
+    async def _backup_call(fn, *args):
+        from .backups import BackupError
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except BackupError as e:
+            raise HTTPException(e.status, str(e)) from None
+
+    @r.get("/backups")
+    async def list_backups():
+        return await _backup_call(backups().list)
+
+    @r.post("/backups", dependencies=[Depends(require_auth)])
+    async def save_backup(body: BackupBody, request: Request):
+        from .backups import capture, clean_name
+        client = request.client.host if request.client else "?"
+        try:
+            name, data = clean_name(body.name), capture(bms().snapshot or {})
+        except Exception as e:  # noqa: BLE001 - BackupError carries the status
+            raise HTTPException(getattr(e, "status", 400), str(e)) from None
+        b = await _backup_call(backups().save, name, f"web from {client}", data)
+        app.state.history.event("backup", None, f"Settings backup \"{name}\" saved ({len(data['settings'])} values)")
+        return b
+
+    @r.get("/backups/{bid}")
+    async def get_backup(bid: int):
+        b = await _backup_call(backups().get, bid)
+        if b is None:
+            raise HTTPException(404, "No such backup")
+        return b
+
+    @r.get("/backups/{bid}/download")
+    async def download_backup(bid: int):
+        from .backups import as_download
+        b = await _backup_call(backups().get, bid)
+        if b is None:
+            raise HTTPException(404, "No such backup")
+        safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in b["name"])[:40].strip("-") or "backup"
+        stamp = time.strftime("%Y%m%d-%H%M", time.localtime(b["created"]))
+        body = json.dumps(as_download(b, app.version), indent=2, ensure_ascii=False)
+        return Response(body, media_type="application/json",
+                        headers={"Content-Disposition": f'attachment; filename="jkbms-settings-{stamp}-{safe}.json"'})
+
+    @r.delete("/backups/{bid}", dependencies=[Depends(require_auth)])
+    async def delete_backup(bid: int):
+        b = await _backup_call(backups().get, bid)
+        if b is None or not await _backup_call(backups().delete, bid):
+            raise HTTPException(404, "No such backup")
+        app.state.history.event("backup", None, f"Settings backup \"{b['name']}\" deleted")
+        return {"deleted": bid}
 
     # --------------------------------------------------------- charge limit
     @r.get("/charge-limit")

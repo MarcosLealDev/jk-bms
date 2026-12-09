@@ -83,3 +83,27 @@ def test_unreachable_database_keeps_last_password(pg):
     assert a.store.error
     with pytest.raises(Exception):
         a.set_password("cannot-save-1")
+
+
+def test_settings_backups_in_postgres(pg):
+    from jkbms.backups import BackupError, PgBackups
+    from jkbms.history_pg import PgHistory
+    store = PgBackups(pg)
+    with pytest.raises(BackupError) as e:                # collector has not created the table yet
+        store.list()
+    assert e.value.status == 503 and "collector" in str(e.value)
+    h = PgHistory(pg, timescaledb="off")                 # the collector's history creates it
+    try:
+        for _ in range(50):
+            if h.ok:
+                break
+            time.sleep(0.1)
+        b = store.save("initial", "test", {"settings": {"VolCellOV": 3.65, "CellCount": 8},
+                                           "read_at": time.time() - 3, "bms": {"SoftwareVersion": "15.41"}})
+        assert b["name"] == "initial" and b["settings"]["VolCellOV"] == 3.65 and b["read_at"] < b["created"]
+        assert [x["id"] for x in store.list()] == [b["id"]]
+        assert store.get(b["id"])["bms"]["SoftwareVersion"] == "15.41"
+        assert store.delete(b["id"]) and store.get(b["id"]) is None and not store.delete(b["id"])
+    finally:
+        store.close()
+        h.close()

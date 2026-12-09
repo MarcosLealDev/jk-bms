@@ -160,3 +160,8 @@ details > summary { cursor: pointer; color: var(--text-secondary); padding: 4px 
   .tabs a span { font-size: 11px; }
   .kv { font-size: 14px; }
 }
+
+/* settings backups */
+.modal-box.wide { max-width: 900px; }
+tr.bk-diff td { background: rgba(250,178,25,.10); }
+tr.bk-diff td:first-child { border-left: 3px solid var(--warning); }

@@ -13,6 +13,7 @@ It runs in one of two ways:
 
 * **Live status**: pack voltage, current, power, SOC, temperatures and per-cell voltages, updated every second.
 * **Settings**: every writable BMS register, grouped like the JK phone app. Each write is read back to confirm it.
+* **Settings backups**: save all settings under a name (for example "Initial setup"), compare a backup with the BMS now, download it as JSON.
 * **Controls**: charge, discharge, balance and heating switches, clock sync, and calibration.
 * **Charge limit**: keeps SOC between two percentages (for example 30–90 %) by switching charging on and off for you.
 * **History**: charts from 1 hour to 30 days, with CSV export. Data is stored in SQLite on the Pi, or in PostgreSQL/TimescaleDB for years of history.
@@ -270,6 +271,7 @@ CREATE ROLE jkbms_web LOGIN PASSWORD '…';
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO jkbms_web;
 GRANT INSERT ON events, app_log, jkbms_commands TO jkbms_web;
 GRANT INSERT, UPDATE ON jkbms_auth TO jkbms_web;              -- web password (create / change)
+GRANT INSERT, DELETE ON jkbms_settings_backups TO jkbms_web;  -- settings backups
 GRANT UPDATE (status, finished, error, http_status) ON jkbms_commands TO jkbms_web;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO jkbms_web;
 ```
@@ -322,7 +324,7 @@ To deploy from your own computer instead, run `./deploy/deploy.sh user@pi-hostna
 |---|---|
 | Status | Charge, discharge and balance state; pack V, A and W; SOC; capacity; cycles; temperatures; and the cells, laid out like the JK app |
 | Cells | Per-cell voltage and wire resistance, min/max, deviation chart, wire alarms |
-| Settings | Every writable register, grouped. Edit, review the changes, then save. Each value is written and verified by reading it back. |
+| Settings | Every writable register, grouped. Edit, review the changes, then save. Each value is written and verified by reading it back. **Backups**: save all settings under a name, view a backup next to the current values (differences highlighted), download it as JSON. |
 | Control | Charge, discharge, balance and heating switches; [charge limit](#charge-limit); clock sync; emergency; shutdown; one-key LFP/NMC/LTO presets; V/A calibration |
 | Alarms | 24 protection alarm bits, release timers, sensor presence, event log |
 | History | Charts of V, A, SOC, temperatures, cells and cell delta, from 1 h to 30 d, with CSV export |
@@ -397,6 +399,8 @@ deploy/              install.sh, systemd unit, deploy.sh
 | GET | `/api/auth` · POST `/api/login` `{"password"}` · POST `/api/logout` | — |
 | POST | `/api/setup` `{"password"}` — first run only (409 once a password exists) | — |
 | POST | `/api/password` `{"current", "new"}` | login |
+| GET | `/api/backups` · `/api/backups/{id}` · `/api/backups/{id}/download` | — |
+| POST / DELETE | `/api/backups` `{"name"}` · `/api/backups/{id}` | login |
 | PUT | `/api/settings/{tag}` `{"value", "confirm"?}` | login |
 | POST | `/api/command/{tag}` | login |
 | GET / PUT | `/api/charge-limit` `{"enabled", "start_soc", "stop_soc", "charge_on"}` | PUT: login |

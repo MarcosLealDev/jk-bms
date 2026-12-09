@@ -402,7 +402,7 @@ pages.settings = {
     this.pending = {};
     const editable = REG.fields.filter((f) => f.writable && !f.hidden && f.area !== "commands");
     let html = `<div class="toolbar sticky"><span class="muted">Values are read from the BMS every 30 s. Edit fields, then review and save.</span>
-      <span class="spacer"></span><button id="sReload">Re-read</button><button id="sReset" disabled>Discard</button>
+      <span class="spacer"></span><button id="sBackups">Backups</button><button id="sReload">Re-read</button><button id="sReset" disabled>Discard</button>
       <button id="sSave" class="primary" disabled>Review &amp; save</button></div>${lockBar("Settings")}`;
     for (const [g, title] of SETTING_GROUPS) {
       const fs = editable.filter((f) => f.group === g);
@@ -420,6 +420,7 @@ pages.settings = {
     $("#sReload").onclick = async () => { await api("/api/refresh", { method: "POST" }); toast("Re-reading settings…"); };
     $("#sReset").onclick = () => { this.pending = {}; this.syncInputs(true); this.updateButtons(); };
     $("#sSave").onclick = () => this.save();
+    $("#sBackups").onclick = () => backupsModal();
     this.syncInputs(true);
     this.applyLock();
   },
@@ -503,6 +504,98 @@ pages.settings = {
     if (errors.length) toast(errors.join(" · "), "err"); else toast(`Saved ${tags.length} setting(s), verified by read-back`, "ok");
   },
 };
+
+// --------------------------------------------------------- settings backups
+/** Values that differ between a backup and the current BMS settings (same rounding as the Settings page). */
+function backupDiffs(b) {
+  return Object.keys(b.settings).filter((t) => {
+    const f = F[t], cur = val(t), old = b.settings[t];
+    if (!f || cur === undefined || cur === null) return false;
+    if (typeof cur === "number" && typeof old === "number") return Math.abs(cur - old) >= (f.decimals ? 0.5 / 10 ** f.decimals : 0.5);
+    return cur !== old;
+  });
+}
+
+function openWide(html) {
+  const box = $("#modalBox");
+  box.classList.add("wide");
+  box.innerHTML = html;
+  $("#modal").hidden = false;
+  return () => { $("#modal").hidden = true; box.classList.remove("wide"); };
+}
+
+/** Backup list: save (logged in), view, download, delete. */
+async function backupsModal() {
+  let list;
+  try { list = await api("/api/backups"); } catch (e) { toast(e.message, "err"); return; }
+  const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString() : "—");
+  const rows = list.map((b) => {
+    const n = backupDiffs(b).length;
+    return `<tr><td>${esc(b.name)}<small class="muted" style="display:block">${esc(b.created_by || "")}</small></td>
+      <td>${esc(when(b.created))}</td>
+      <td>${n ? `<span class="status warning"><i></i>${n} differ${n > 1 ? "" : "s"}</span>` : '<span class="status good"><i></i>same as now</span>'}</td>
+      <td style="white-space:nowrap"><button data-view="${b.id}">View</button>
+        <a href="/api/backups/${b.id}/download" download><button type="button">Download</button></a>
+        ${AUTH.logged_in ? `<button data-del="${b.id}" class="danger">Delete</button>` : ""}</td></tr>`;
+  }).join("");
+  const close = openWide(`<h3>Settings backups</h3>
+    <p class="muted">A backup keeps every writable setting as last read from the BMS (read every 30 s), so you can see later how things were set. Nothing is written to the BMS from here.</p>
+    ${AUTH.logged_in
+      ? `<form id="bkForm" class="toolbar"><input id="bkName" maxlength="100" placeholder="Name, e.g. Initial setup" required style="flex:1">
+           <button type="submit" class="primary" id="bkSave">Save backup now</button></form>`
+      : `<div class="warnbox">Log in to save a backup. Viewing and downloading are open.</div>`}
+    ${list.length ? `<table><thead><tr><th>Name</th><th>Saved</th><th>Compared with now</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+                  : `<p class="muted">No backups yet.</p>`}
+    <div class="actions"><button id="mCancel">Close</button></div>`);
+  $("#mCancel").onclick = close;
+  if ($("#bkForm")) {
+    $("#bkName").focus();
+    $("#bkForm").onsubmit = async (e) => {
+      e.preventDefault();
+      $("#bkSave").disabled = true;
+      try {
+        const b = await api("/api/backups", { method: "POST", body: JSON.stringify({ name: $("#bkName").value }) });
+        toast(`Backup "${b.name}" saved (${Object.keys(b.settings).length} values)`, "ok");
+        close(); backupsModal();
+      } catch (err) { toast(err.message, "err"); $("#bkSave").disabled = false; }
+    };
+  }
+  $$("[data-view]").forEach((b) => (b.onclick = () => { close(); backupView(list.find((x) => x.id === Number(b.dataset.view))); }));
+  $$("[data-del]").forEach((b) => (b.onclick = async () => {
+    const item = list.find((x) => x.id === Number(b.dataset.del));
+    close();
+    if (await modal({ title: "Delete backup", html: `<p>Delete the backup <b>${esc(item.name)}</b>? This cannot be undone.</p>`, okText: "Delete", danger: true })) {
+      try { await api(`/api/backups/${item.id}`, { method: "DELETE" }); toast("Backup deleted"); } catch (e) { toast(e.message, "err"); }
+    }
+    backupsModal();
+  }));
+}
+
+/** One backup next to the current values, grouped like the Settings page. */
+function backupView(b) {
+  const diffs = new Set(backupDiffs(b));
+  let onlyDiff = diffs.size > 0;
+  const body = () => SETTING_GROUPS.map(([g, title]) => {
+    const fs = REG.fields.filter((f) => f.group === g && f.tag in b.settings && (!onlyDiff || diffs.has(f.tag)));
+    if (!fs.length) return "";
+    return `<tr><th colspan="3" style="text-align:left;padding-top:12px">${esc(title)}</th></tr>` + fs.map((f) => {
+      const d = diffs.has(f.tag);
+      return `<tr class="${d ? "bk-diff" : ""}"><td>${esc(f.name)}</td><td class="num">${fmt(f.tag, b.settings[f.tag])}</td>
+        <td class="num">${d ? "→ " : ""}${fmt(f.tag)}</td></tr>`;
+    }).join("");
+  }).join("");
+  const info = b.bms || {};
+  const close = openWide(`<h3>${esc(b.name)}</h3>
+    <p class="muted">Saved ${esc(new Date(b.created * 1000).toLocaleString())}${b.created_by ? ` by ${esc(b.created_by)}` : ""}
+      · ${esc([info.ManufacturerDeviceID, info.HardwareVersion && `HW ${info.HardwareVersion}`, info.SoftwareVersion && `SW ${info.SoftwareVersion}`].filter(Boolean).join(" · "))}</p>
+    <div class="toolbar"><span>${diffs.size ? `<b>${diffs.size}</b> value${diffs.size > 1 ? "s" : ""} differ from the BMS now` : "All values are the same as the BMS now"}</span>
+      <span class="spacer"></span>${diffs.size ? `<label><input type="checkbox" id="bkOnly" ${onlyDiff ? "checked" : ""}> Only differences</label>` : ""}</div>
+    <table><thead><tr><th>Setting</th><th class="num">In backup</th><th class="num">Now</th></tr></thead><tbody id="bkBody">${body()}</tbody></table>
+    <div class="actions"><button id="bkBack">Back</button><a href="/api/backups/${b.id}/download" download><button type="button">Download</button></a><button id="mCancel" class="primary">Close</button></div>`);
+  if ($("#bkOnly")) $("#bkOnly").onchange = (e) => { onlyDiff = e.target.checked; $("#bkBody").innerHTML = body(); };
+  $("#mCancel").onclick = close;
+  $("#bkBack").onclick = () => { close(); backupsModal(); };
+}
 
 // ---------------------------------------------------------------- control
 const SWITCHES = [
