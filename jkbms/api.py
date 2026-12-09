@@ -17,7 +17,7 @@ from .poller import WriteError, mask_secrets  # noqa: F401 (mask_secrets re-expo
 from .registers import AREAS, FIELDS, MAX_READ_WORDS
 
 
-NO_PASSWORD = "No password set on this server. Run: ~/jk-bms/set-password.sh"
+NO_PASSWORD = "No password set yet: open the web page to create one"
 
 
 class WriteBody(BaseModel):
@@ -27,6 +27,11 @@ class WriteBody(BaseModel):
 
 class LoginBody(BaseModel):
     password: str
+
+
+class PasswordBody(BaseModel):
+    current: str
+    new: str
 
 
 class ChargeLimitBody(BaseModel):
@@ -74,11 +79,49 @@ def build_router(app: FastAPI) -> APIRouter:
         if not ok:
             app.state.history.event("auth", None, f"Failed login from {client}")
             raise HTTPException(401, "Wrong password")
+        app.state.history.event("auth", None, f"Login from {client}")
+        return _session(request, response)
+
+    def _session(request: Request, response: Response) -> dict:
+        """Log this browser in: set a fresh session cookie."""
         token = auth().make_token()
         response.set_cookie(COOKIE, token, max_age=auth().ttl, httponly=True, samesite="strict", path="/",
                             secure=request.url.scheme == "https")
-        app.state.history.event("auth", None, f"Login from {client}")
-        return {"logged_in": True, "expires": auth().token_expiry(token)}
+        return {"configured": True, "logged_in": True, "expires": auth().token_expiry(token)}
+
+    @r.post("/setup")
+    async def setup(body: LoginBody, request: Request, response: Response):
+        """First run: create the password while none exists (whoever opens the page first)."""
+        client = request.client.host if request.client else "?"
+        try:
+            created = await asyncio.to_thread(auth().setup, body.password, f"web setup from {client}")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, f"Password store unavailable: {e}") from None
+        if not created:
+            raise HTTPException(409, "A password is already set. Log in instead.")
+        app.state.history.event("auth", None, f"Password created from {client}")
+        return _session(request, response)
+
+    @r.post("/password", dependencies=[Depends(require_auth)])
+    async def change_password(body: PasswordBody, request: Request, response: Response):
+        """Change the password; every other session (on every backend) is logged out."""
+        client = request.client.host if request.client else "?"
+        wait = auth().retry_after(client)
+        if wait:
+            raise HTTPException(429, f"Too many failed attempts. Try again in {wait} s.")
+        if not await asyncio.to_thread(auth().login, client, body.current):
+            app.state.history.event("auth", None, f"Failed password change from {client} (wrong current password)")
+            raise HTTPException(401, "Current password is wrong")
+        try:
+            await asyncio.to_thread(auth().set_password, body.new, f"web from {client}")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(503, f"Password store unavailable: {e}") from None
+        app.state.history.event("auth", None, f"Password changed from {client}")
+        return _session(request, response)
 
     @r.post("/logout")
     async def logout(response: Response):

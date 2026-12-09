@@ -62,7 +62,11 @@ KINDS = ("write", "charge_limit", "refresh", "raw")
 
 
 def ensure_schema(conn: psycopg.Connection) -> None:
-    conn.execute(SCHEMA)
+    from .auth import SCHEMA_LOCK, TABLE as AUTH_TABLE      # web password, shared by every backend
+    with conn.transaction():                  # concurrent CREATE ... IF NOT EXISTS can still collide
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (SCHEMA_LOCK,))
+        conn.execute(SCHEMA)
+        conn.execute(AUTH_TABLE)
 
 
 # =====================================================================

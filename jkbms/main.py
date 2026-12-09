@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .api import mount_api, mount_ui
-from .auth import Auth
+from .auth import make_auth
 from .charge_limit import ChargeLimit
 from .config import ROOT, load_config
 from .history import History
@@ -88,9 +88,9 @@ def create_app(cfg: dict | None = None) -> FastAPI:
         else:
             app.state.bms, link = start_bms(cfg, app.state.history)
         app.state.poller = app.state.bms          # older name, kept for scripts
-        app.state.auth = Auth(cfg["auth"]["file"], cfg["auth"]["session_hours"])
-        if not app.state.auth.configured:
-            log.warning("No password set: settings and controls are locked. Run: ~/jk-bms/set-password.sh")
+        app.state.auth = make_auth(cfg)
+        if not await asyncio.to_thread(lambda: app.state.auth.configured):
+            log.warning("No password set: open the web page to create one (settings and controls are locked)")
         yield
         await app.state.bms.stop()
         if link:

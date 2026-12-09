@@ -97,13 +97,11 @@ The install script does the following:
 5. Installs and starts the `jk-bms` systemd service, which starts on boot and restarts if it crashes.
 6. Prints the address to open in your browser.
 
-Then **set the password** for settings and controls:
-
-```bash
-~/jk-bms/set-password.sh
-```
-
+Then **create the password** for settings and controls: open the page (next step) and click **Create password** in the header.
 The password must be at least 8 characters. Until it is set, the app is read-only.
+
+> The first person to open the page while no password exists sets it, so do this right after installing.
+> From a shell you can also run `~/jk-bms/set-password.sh` (this is also the reset if you forget it).
 
 ## 4. First use
 
@@ -111,6 +109,7 @@ The password must be at least 8 characters. Until it is set, the app is read-onl
 2. The **Status** page should show your pack voltage, SOC and cells within a few seconds.
    A green dot in the header means the BMS is answering.
 3. To change anything, click **Log in** in the header and use the password you just set.
+4. To change the password later, click **Unlocked** in the header (while logged in), then **Change password**. Everyone else is logged out.
 
 ## 5. Configuration
 
@@ -227,9 +226,11 @@ Move gradually, so the Pi's own page keeps working until the new server is confi
    git clone https://github.com/MarcosLealDev/jk-bms.git ~/jk-bms && cd ~/jk-bms
    cp .env.example .env && chmod 600 .env        # database host, user, password
    docker compose up -d --build
-   docker compose exec backend python -m jkbms.passwd     # password for settings and controls
    ```
-   Open `http://<server>:8080` (`HTTP_PORT` in `.env`) and check live values, history and a harmless write.
+   Open `http://<server>:8080` (`HTTP_PORT` in `.env`) and click **Create password** in the header, before anyone else can reach the page.
+   Then check live values, history and a harmless write.
+   The password is stored in the database (table `jkbms_auth`), so every backend shares it and nothing depends on the container volume.
+   Forgot it? `docker compose exec backend python -m jkbms.passwd` sets a new one.
    To update later: `git pull && docker compose up -d --build`.
 3. **Pi:** set `"mode": "collector"` in `config.json` (see `config.collector.example.json`) and run `./deploy/install.sh` again. Port 8080 on the Pi closes.
 
@@ -268,6 +269,7 @@ Anyone who can write to `jkbms_commands` can change BMS settings, so treat the d
 CREATE ROLE jkbms_web LOGIN PASSWORD '…';
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO jkbms_web;
 GRANT INSERT ON events, app_log, jkbms_commands TO jkbms_web;
+GRANT INSERT, UPDATE ON jkbms_auth TO jkbms_web;              -- web password (create / change)
 GRANT UPDATE (status, finished, error, http_status) ON jkbms_commands TO jkbms_web;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO jkbms_web;
 ```
@@ -309,8 +311,8 @@ To deploy from your own computer instead, run `./deploy/deploy.sh user@pi-hostna
 | `Permission denied: /dev/ttyUSB0` | Your user is not in `dialout` yet. Log out and back in, or reboot. |
 | Page does not load | Check `systemctl status jk-bms` and `journalctl -u jk-bms -n 50`. The port may be taken; change `http.port`. |
 | "No data from the Raspberry Pi" (web mode) | The collector is not writing to the database. On the Pi, check `systemctl status jk-bms` and `journalctl --namespace=jk-bms -u jk-bms -n 50`; on the NAS, check that PostgreSQL is up. |
-| "Settings are locked" | Run `~/jk-bms/set-password.sh`, then log in. |
-| Forgot the password | Run `~/jk-bms/set-password.sh` again. It replaces the old one and logs everyone out. |
+| "Settings are locked" | Log in from the header. If it says **Create password**, no password exists yet: create one there. |
+| Forgot the password | Run `~/jk-bms/set-password.sh` (Docker: `docker compose exec backend python -m jkbms.passwd`). It replaces the old one and logs everyone out. |
 | `mbpoll` / other tools cannot open the port | The service opens the port exclusively. Run `sudo systemctl stop jk-bms` first. |
 | Values look wrong for my model | Run `~/jk-bms/.venv/bin/python -m jkbms.dump` with the service stopped. Then compare with the JK app and open an issue with the output. |
 
@@ -342,7 +344,10 @@ It relies on the BMS's own SOC estimate. All BMS protections stay active.
 ## Security
 
 * **Viewing is open; writing needs a login.** The BMS does **not** password-protect Modbus writes. Anyone who can reach the serial port, or an unprotected web UI, can change it.
-* The password is stored as a salted PBKDF2-SHA256 hash in `data/auth.json` (file mode 600). Sessions use signed HttpOnly cookies.
+* The password is stored as a salted PBKDF2-SHA256 hash: in the database (table `jkbms_auth`) with the PostgreSQL backend, else in `data/auth.json` (file mode 600). Set `auth.store` to `"file"` or `"database"` to choose; an existing `auth.json` is imported into an empty database once.
+* **First run:** while no password exists, whoever opens the page first creates it. Set it right after installing.
+* **Change:** on the page (header → **Change password**, needs the current password), or reset with `set-password.sh` / `python -m jkbms.passwd`. A change logs out every other session, on every backend.
+* Sessions use signed HttpOnly cookies.
 * After 5 wrong passwords, the address is blocked for 5 minutes.
 * Risky actions (cell count, calibration, presets, shutdown) need a typed confirmation.
 * The app serves **plain HTTP**. Keep it on your LAN or a VPN such as Tailscale or WireGuard, and **do not expose port 8080 to the internet**.
@@ -390,6 +395,8 @@ deploy/              install.sh, systemd unit, deploy.sh
 | GET | `/api/health` — database and Pi link state (200 / 503) | — |
 | GET | `/api/raw?address&count` | — |
 | GET | `/api/auth` · POST `/api/login` `{"password"}` · POST `/api/logout` | — |
+| POST | `/api/setup` `{"password"}` — first run only (409 once a password exists) | — |
+| POST | `/api/password` `{"current", "new"}` | login |
 | PUT | `/api/settings/{tag}` `{"value", "confirm"?}` | login |
 | POST | `/api/command/{tag}` | login |
 | GET / PUT | `/api/charge-limit` `{"enabled", "start_soc", "stop_soc", "charge_on"}` | PUT: login |

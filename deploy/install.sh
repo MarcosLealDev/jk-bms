@@ -72,7 +72,7 @@ fi
 PORT=$(.venv/bin/python -c 'from jkbms.config import load_config; print(load_config()["http"]["port"])')
 echo
 echo "==> Open http://$(hostname).local:$PORT  or  http://$(hostname -I | awk '{print $1}'):$PORT"
-if ! .venv/bin/python -c 'from jkbms.auth import Auth; from jkbms.config import load_config; import sys; sys.exit(0 if Auth(load_config()["auth"]["file"]).configured else 1)'; then
-  echo "==> Next step: set the password that protects settings and controls:"
-  echo "       $APP_DIR/set-password.sh"
+if ! .venv/bin/python -c 'from jkbms.auth import make_auth; from jkbms.config import load_config; import sys; sys.exit(0 if make_auth(load_config()).configured else 1)' 2>/dev/null; then
+  echo "==> Next step: open the page and create the password that protects settings and controls"
+  echo "    (or run $APP_DIR/set-password.sh)."
 fi

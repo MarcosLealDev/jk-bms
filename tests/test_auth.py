@@ -88,3 +88,32 @@ def test_api_login_flow(client):
     assert put(client, "VolBalanTrig", 0.010).status_code == 401
     kinds = [e["kind"] for e in client.get("/api/events").json()]
     assert "auth" in kinds and "write" in kinds
+
+
+def test_api_first_run_setup(client):
+    assert client.post("/api/setup", json={"password": "short"}).status_code == 400
+    r = client.post("/api/setup", json={"password": "first-visit-1"})
+    assert r.status_code == 200 and r.json()["logged_in"] is True and COOKIE in r.cookies
+    assert client.get("/api/auth").json()["configured"] is True
+    assert put(client, "VolBalanTrig", 0.011).status_code == 200      # logged in right away
+    # a second first-run setup (another visitor) is refused, the password stays
+    other = fastapi_testclient.TestClient(client.app)
+    assert other.post("/api/setup", json={"password": "attacker-pass"}).status_code == 409
+    assert other.post("/api/login", json={"password": "first-visit-1"}).status_code == 200
+    assert any("Password created" in e["message"] for e in client.get("/api/events").json())
+
+
+def test_api_change_password(client):
+    write_auth_file(client.auth_file, "old-password-1")
+    assert client.post("/api/password", json={"current": "old-password-1", "new": "new-password-1"}).status_code == 401
+    assert client.post("/api/login", json={"password": "old-password-1"}).status_code == 200
+    other = fastapi_testclient.TestClient(client.app)
+    assert other.post("/api/login", json={"password": "old-password-1"}).status_code == 200
+    assert client.post("/api/password", json={"current": "wrong-one", "new": "new-password-1"}).status_code == 401
+    assert client.post("/api/password", json={"current": "old-password-1", "new": "short"}).status_code == 400
+    r = client.post("/api/password", json={"current": "old-password-1", "new": "new-password-1"})
+    assert r.status_code == 200 and r.json()["logged_in"] is True
+    assert client.get("/api/auth").json()["logged_in"] is True        # this browser stays logged in
+    assert other.get("/api/auth").json()["logged_in"] is False        # every other session is out
+    assert other.post("/api/login", json={"password": "old-password-1"}).status_code == 401
+    assert other.post("/api/login", json={"password": "new-password-1"}).status_code == 200

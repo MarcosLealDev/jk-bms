@@ -56,7 +56,10 @@ DEFAULTS = {
         "postgres": {"host": "", "port": 5432, "user": "", "password": "", "dbname": "jk_bms"},
     },
     "auth": {
-        "file": str(ROOT / "data" / "auth.json"),   # created by: ~/jk-bms/set-password.sh
+        # "auto": in the database (table jkbms_auth) with the PostgreSQL backend, else the file.
+        # "database" / "file" force one. The file is also imported once into an empty database.
+        "store": "auto",
+        "file": str(ROOT / "data" / "auth.json"),
         "session_hours": 12,
     },
     "charge_limit": {"file": str(ROOT / "data" / "charge_limit.json")},

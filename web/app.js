@@ -100,7 +100,7 @@ async function writeTag(tag, value, { command = false, confirm = null } = {}) {
 let AUTH = { configured: false, logged_in: false, expires: null };
 const ICON_LOCK = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 const ICON_UNLOCK = '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/></svg>';
-const PASSWD_CMD = "~/jk-bms/set-password.sh";
+const MIN_PW = 8;
 
 async function refreshAuth() {
   try { AUTH = await api("/api/auth"); } catch (_) { /* keep last state */ }
@@ -109,8 +109,8 @@ async function refreshAuth() {
 
 function renderAuth() {
   const b = $("#authBtn");
-  if (!AUTH.configured) { b.innerHTML = `${ICON_LOCK}<span>No password set</span>`; b.title = "Settings and controls are locked until a password is set"; }
-  else if (AUTH.logged_in) { b.innerHTML = `${ICON_UNLOCK}<span>Log out</span>`; b.title = `Unlocked until ${new Date(AUTH.expires * 1000).toLocaleString()}`; }
+  if (!AUTH.configured) { b.innerHTML = `${ICON_LOCK}<span>Create password</span>`; b.title = "No password yet: create one to unlock settings and controls"; }
+  else if (AUTH.logged_in) { b.innerHTML = `${ICON_UNLOCK}<span>Unlocked</span>`; b.title = `Unlocked until ${new Date(AUTH.expires * 1000).toLocaleString()}`; }
   else { b.innerHTML = `${ICON_LOCK}<span>Log in</span>`; b.title = "Log in to change settings and controls"; }
   b.classList.toggle("unlocked", !!AUTH.logged_in);
   if (current && current.applyLock) current.applyLock();
@@ -118,45 +118,94 @@ function renderAuth() {
   if (AUTH.logged_in && AUTH.expires) renderAuth._t = setTimeout(refreshAuth, Math.min(2 ** 31 - 1, Math.max(1000, AUTH.expires * 1000 - Date.now() + 1000)));
 }
 
-/** Password dialog. Resolves true once logged in. */
-function loginModal() {
-  if (!AUTH.configured) {
-    modal({ title: "No password set", okText: "OK",
-      html: `<p>Settings and controls stay locked until a password is set. On the server that hosts this page run:</p><pre class="mono" style="white-space:pre-wrap">${esc(PASSWD_CMD)}</pre>` });
-    return Promise.resolve(false);
-  }
+/**
+ * Password form in the modal. fields: [{id, label, autocomplete}]; a field with
+ * `repeat: "<id>"` must match that field. submit(values) does the API call and
+ * returns the new auth state. Resolves true once it succeeded.
+ */
+function passwordForm({ title, intro = "", fields, okText, submit, done }) {
   return new Promise((resolve) => {
     const box = $("#modalBox");
-    box.innerHTML = `<h3>Unlock settings &amp; controls</h3>
-      <form id="loginForm"><input type="password" id="loginPw" autocomplete="current-password" placeholder="Password" required>
-      <div id="loginErr" class="dangerbox" hidden></div>
-      <div class="actions"><button type="button" id="mCancel">Cancel</button><button type="submit" id="mOk" class="primary">Log in</button></div></form>`;
+    box.innerHTML = `<h3>${esc(title)}</h3>${intro}
+      <form id="pwForm">${fields.map((f) => `<input type="password" id="${f.id}" autocomplete="${f.autocomplete}" placeholder="${esc(f.label)}" required style="display:block;width:100%;margin:6px 0">`).join("")}
+      <div id="pwErr" class="dangerbox" hidden></div>
+      <div class="actions"><button type="button" id="mCancel">Cancel</button><button type="submit" id="mOk" class="primary">${esc(okText)}</button></div></form>`;
     $("#modal").hidden = false;
     const close = (r) => { $("#modal").hidden = true; resolve(r); };
+    const fail = (msg) => { $("#pwErr").hidden = false; $("#pwErr").textContent = msg; $("#mOk").disabled = false; };
     $("#mCancel").onclick = () => close(false);
-    $("#loginPw").focus();
-    $("#loginForm").onsubmit = async (e) => {
+    $(`#${fields[0].id}`).focus();
+    $("#pwForm").onsubmit = async (e) => {
       e.preventDefault();
+      const v = Object.fromEntries(fields.map((f) => [f.id, $(`#${f.id}`).value]));
+      for (const f of fields) {
+        if (f.repeat && v[f.id] !== v[f.repeat]) return fail("The new passwords do not match.");
+        if (f.minLength && v[f.id].length < f.minLength) return fail(`Use at least ${f.minLength} characters.`);
+      }
       $("#mOk").disabled = true;
       try {
-        const r = await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("#loginPw").value }) });
-        AUTH = { configured: true, logged_in: true, expires: r.expires };
+        AUTH = await submit(v);
         renderAuth();
-        toast("Unlocked", "ok");
+        if (done) toast(done, "ok");
         close(true);
-      } catch (err) {
-        $("#loginErr").hidden = false; $("#loginErr").textContent = err.message;
-        $("#loginPw").select(); $("#mOk").disabled = false;
-      }
+      } catch (err) { fail(err.message); }
     };
   });
 }
 
+/** Login (or, before any password exists, first-run "Create password"). Resolves true once logged in. */
+function loginModal() {
+  if (!AUTH.configured) {
+    return passwordForm({
+      title: "Create a password",
+      intro: `<p>No password is set yet. The password you choose here unlocks settings and controls, for everyone using this page.</p>`,
+      fields: [{ id: "pwNew", label: `New password (at least ${MIN_PW} characters)`, autocomplete: "new-password", minLength: MIN_PW },
+               { id: "pwRep", label: "Repeat password", autocomplete: "new-password", repeat: "pwNew" }],
+      okText: "Create password",
+      submit: (v) => api("/api/setup", { method: "POST", body: JSON.stringify({ password: v.pwNew }) }),
+      done: "Password created, unlocked",
+    });
+  }
+  return passwordForm({
+    title: "Unlock settings & controls",
+    fields: [{ id: "loginPw", label: "Password", autocomplete: "current-password" }],
+    okText: "Log in",
+    submit: (v) => api("/api/login", { method: "POST", body: JSON.stringify({ password: v.loginPw }) })
+      .then((r) => ({ configured: true, logged_in: true, expires: r.expires })),
+    done: "Unlocked",
+  });
+}
+
+function changePasswordModal() {
+  return passwordForm({
+    title: "Change password",
+    intro: `<p>Everyone else who is logged in will be logged out.</p>`,
+    fields: [{ id: "pwCur", label: "Current password", autocomplete: "current-password" },
+             { id: "pwNew", label: `New password (at least ${MIN_PW} characters)`, autocomplete: "new-password", minLength: MIN_PW },
+             { id: "pwRep", label: "Repeat new password", autocomplete: "new-password", repeat: "pwNew" }],
+    okText: "Change password",
+    submit: (v) => api("/api/password", { method: "POST", body: JSON.stringify({ current: v.pwCur, new: v.pwNew }) }),
+    done: "Password changed",
+  });
+}
+
+async function logout() {
+  await api("/api/logout", { method: "POST" });
+  AUTH.logged_in = false; AUTH.expires = null; renderAuth(); toast("Logged out");
+}
+
+/** Header button: log in, or (logged in) a small account dialog. */
 async function authButton() {
-  if (AUTH.logged_in) {
-    await api("/api/logout", { method: "POST" });
-    AUTH.logged_in = false; AUTH.expires = null; renderAuth(); toast("Logged out");
-  } else loginModal();
+  if (!AUTH.logged_in) return loginModal();
+  const box = $("#modalBox");
+  box.innerHTML = `<h3>Settings &amp; controls unlocked</h3>
+    <p class="muted">Until ${esc(new Date(AUTH.expires * 1000).toLocaleString())}</p>
+    <div class="actions"><button id="mCancel">Close</button><button id="mPw">Change password</button><button id="mOut" class="primary">Log out</button></div>`;
+  $("#modal").hidden = false;
+  const close = () => { $("#modal").hidden = true; };
+  $("#mCancel").onclick = close;
+  $("#mOut").onclick = () => { close(); logout(); };
+  $("#mPw").onclick = () => { close(); changePasswordModal(); };
 }
 
 function lockBar(what) {
