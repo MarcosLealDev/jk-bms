@@ -1,0 +1,44 @@
+# JK-BMS backend + frontend from Docker Hub (for Dockhand, Portainer or plain `docker compose`).
+# No source code or build needed: the images are pulled.
+#
+# Set these variables in Dockhand's stack environment (or a .env file next to this file):
+#   JKBMS_PG_HOST, JKBMS_PG_PORT, JKBMS_PG_USER, JKBMS_PG_PASSWORD, JKBMS_PG_DBNAME
+#   HTTP_PORT        web port (default 8080)
+#   JKBMS_VERSION    image version, e.g. 2.2.0 (default: latest)
+#
+# The database is external (the same PostgreSQL the Raspberry Pi collector writes to).
+# Everything the backend keeps (web password, settings backups, history) is in that
+# database, so no volumes are needed. First visit to the page creates the password
+# if none exists yet.
+name: jk-bms
+
+services:
+  backend:
+    image: marcoslealdev/jk-bms:${JKBMS_VERSION:-latest}
+    hostname: jk-bms-backend              # shown as the source of commands in the Pi's log
+    restart: unless-stopped
+    environment:
+      JKBMS_MODE: web
+      JKBMS_SERVE_UI: "0"                 # pages come from the frontend container
+      JKBMS_PG_HOST: ${JKBMS_PG_HOST:?set JKBMS_PG_HOST}
+      JKBMS_PG_PORT: ${JKBMS_PG_PORT:-5432}
+      JKBMS_PG_USER: ${JKBMS_PG_USER:?set JKBMS_PG_USER}
+      JKBMS_PG_PASSWORD: ${JKBMS_PG_PASSWORD:?set JKBMS_PG_PASSWORD}
+      JKBMS_PG_DBNAME: ${JKBMS_PG_DBNAME:-jk_bms}
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}
+
+  frontend:
+    image: marcoslealdev/jk-bms-frontend:${JKBMS_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8080
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    logging:
+      driver: local
+      options: {max-size: "10m", max-file: "3"}

@@ -239,6 +239,24 @@ The Pi can also run the collector in Docker (`deploy/pi/docker-compose.yml`, 64-
 
 Without Docker, the backend can also run from a checkout: `config.web.example.json` → `config.json`, then `./deploy/install.sh`. It then serves the pages itself (`http.serve_ui`, on by default).
 
+#### Ready-made images (Docker Hub, Dockhand, Portainer)
+
+The backend and frontend images are published on Docker Hub for amd64 and arm64:
+`marcoslealdev/jk-bms` and `marcoslealdev/jk-bms-frontend`. Tags are `2.2.1`, `2.2` and `latest`.
+With them, the server needs no source code and no build step:
+
+1. In Dockhand (or Portainer, or plain `docker compose`), create a stack from [`docker-compose.hub.yml`](docker-compose.hub.yml).
+2. Set its environment: `JKBMS_PG_HOST`, `JKBMS_PG_PORT`, `JKBMS_PG_USER`, `JKBMS_PG_PASSWORD`, `JKBMS_PG_DBNAME`, `HTTP_PORT`.
+   You can also set `JKBMS_VERSION` to pin a version; the default is `latest`.
+3. Deploy, then open `http://<server>:<HTTP_PORT>`.
+   No volumes are needed: the password, backups and history are all in the database.
+
+To update, pull the new images and redeploy the stack.
+
+**Publishing images.** Check out a release tag, run `docker login`, then run `./deploy/push-images.sh`.
+It builds both images for amd64 and arm64 and pushes `{version}`, `{major.minor}` and `latest`.
+GitHub can do the same with `.github/workflows/docker-images.yml`. It is started by hand (**Actions → Docker images → Run workflow**) and needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+
 #### Using the API from other software
 
 Everything the pages use is available at `http://<server>:8080/api/...`. To publish the backend port directly as well, uncomment `ports` under `backend` in `docker-compose.yml`. Reading needs no login. See [API](#api).
