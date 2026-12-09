@@ -54,7 +54,8 @@ def client(tmp_path):
     from jkbms.main import create_app
     cfg = _merge(DEFAULTS, {"simulate": True,
                             "history": {"db": str(tmp_path / "h.sqlite3")},
-                            "auth": {"file": str(tmp_path / "auth.json")}})
+                            "auth": {"file": str(tmp_path / "auth.json")},
+                            "charge_limit": {"file": str(tmp_path / "cl.json")}})
     with fastapi_testclient.TestClient(create_app(cfg)) as c:
         c.auth_file = tmp_path / "auth.json"
         yield c
