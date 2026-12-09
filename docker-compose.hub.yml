@@ -2,11 +2,17 @@
 # No source code or build needed: the images are pulled.
 #
 # Set these variables in Dockhand's stack environment (or a .env file next to this file):
-#   JKBMS_PG_HOST, JKBMS_PG_PORT, JKBMS_PG_USER, JKBMS_PG_PASSWORD, JKBMS_PG_DBNAME
+#   JKBMS_DB_NETWORK Docker network of the PostgreSQL container (docker network ls), so the
+#                    backend reaches the database by container name on the same host
+#   JKBMS_PG_HOST    the PostgreSQL container name on that network
+#   JKBMS_PG_PORT    the port inside that container (normally 5432, not the published port)
+#   JKBMS_PG_USER, JKBMS_PG_PASSWORD, JKBMS_PG_DBNAME
 #   HTTP_PORT        web port (default 8080)
-#   JKBMS_VERSION    image version, e.g. 2.2.0 (default: latest)
+#   JKBMS_VERSION    image version, e.g. 2.2.1 (default: latest)
 #
 # The database is external (the same PostgreSQL the Raspberry Pi collector writes to).
+# If it does not run in Docker on this host, delete the two `networks` blocks below and set
+# JKBMS_PG_HOST / JKBMS_PG_PORT to an address and port the containers can reach.
 # Everything the backend keeps (web password, settings backups, history) is in that
 # database, so no volumes are needed. First visit to the page creates the password
 # if none exists yet.
@@ -25,6 +31,9 @@ services:
       JKBMS_PG_USER: ${JKBMS_PG_USER:?set JKBMS_PG_USER}
       JKBMS_PG_PASSWORD: ${JKBMS_PG_PASSWORD:?set JKBMS_PG_PASSWORD}
       JKBMS_PG_DBNAME: ${JKBMS_PG_DBNAME:-jk_bms}
+    networks:
+      - default                           # the frontend reaches the backend here
+      - db                                # the PostgreSQL container's network
     logging:
       driver: local
       options: {max-size: "10m", max-file: "3"}
@@ -42,3 +51,8 @@ services:
     logging:
       driver: local
       options: {max-size: "10m", max-file: "3"}
+
+networks:
+  db:
+    external: true                        # created by the database's own stack; not changed here
+    name: ${JKBMS_DB_NETWORK:?set JKBMS_DB_NETWORK to the PostgreSQL container's network}

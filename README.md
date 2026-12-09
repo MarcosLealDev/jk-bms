@@ -248,6 +248,9 @@ With them, the server needs no source code and no build step:
 1. In Dockhand (or Portainer, or plain `docker compose`), create a stack from [`docker-compose.hub.yml`](docker-compose.hub.yml).
 2. Set its environment: `JKBMS_PG_HOST`, `JKBMS_PG_PORT`, `JKBMS_PG_USER`, `JKBMS_PG_PASSWORD`, `JKBMS_PG_DBNAME`, `HTTP_PORT`.
    You can also set `JKBMS_VERSION` to pin a version; the default is `latest`.
+   When PostgreSQL runs in Docker on the same host, set `JKBMS_DB_NETWORK` to its Docker network (see `docker network ls`). The backend then reaches it by container name:
+   set `JKBMS_PG_HOST` to the container name and `JKBMS_PG_PORT` to the port inside the container (usually `5432`).
+   Addresses such as a Tailscale IP are often not reachable from containers on a NAS.
 3. Deploy, then open `http://<server>:<HTTP_PORT>`.
    No volumes are needed: the password, backups and history are all in the database.
 
